@@ -40,6 +40,7 @@ class BuildWithResources(build_py):
             "CODE_OF_CONDUCT.md",
             ".legends-module",
             ".legends-router-pin",
+            "routes.json",
         ):
             src = root / name
             if src.is_file() and not src.is_symlink():

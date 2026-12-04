@@ -61,6 +61,11 @@ def write_clean_tree(root: Path) -> None:
         (root / name).write_text("ok\n", encoding="utf-8")
     (root / ".gitignore").write_text(".env\n*.pem\n*.key\n",
                                      encoding="utf-8")
+    (root / "routes.json").write_text(
+        json.dumps({"schema": "legends.routes/v1", "module": "legends-hetzner",
+                    "version": "0.1.0", "routes": []}),
+        encoding="utf-8",
+    )
     (root / "docs").mkdir()
     (root / "docs" / "AGENT-RECIPE.md").write_text("# r\n", encoding="utf-8")
     skill_dir = root / "skills" / "cto-legends"
@@ -169,6 +174,16 @@ class TestGateMechanism(unittest.TestCase):
         codes = fail_codes(payload)
         self.assertIn("LINK_BROKEN", codes)
         self.assertIn("JSON_INVALID", codes)
+
+    def test_routes_json_version_skew_caught(self):
+        root = self._fresh()
+        (root / "routes.json").write_text(
+            json.dumps({"schema": "legends.routes/v1", "version": "9.9.9", "routes": []}),
+            encoding="utf-8",
+        )
+        code, payload = run_gate(root)
+        self.assertEqual(code, 1)
+        self.assertIn("VERSION_SKEW", fail_codes(payload))
 
     def test_private_fingerprints_file(self):
         root = self._fresh()

@@ -1,6 +1,7 @@
 # Honest limitations
 
-What v0.1.3 does not do, what is untested, and where to check instead.
+What `legends-hetzner` does not do, what is untested, and where to check
+instead.
 
 ## Provisioning
 
@@ -9,23 +10,27 @@ What v0.1.3 does not do, what is untested, and where to check instead.
   This does not validate live writes from macOS/Linux clients, every
   image/type/location combination, application health, or backup restores.
   See `docs/VALIDATION.md`.
-- The wrapper has no commands for backups, snapshots, rebuilds, rescue,
-  firewalls, networks, load balancers, DNS, volumes, images, or SSH key
-  management in v0.1.3. Those operations stay on their official surfaces:
-  Console, API, or `hcloud` directly.
+- Read-only `images`, `snapshots`, and `backups` inventory is supported.
+  Mutating backup or snapshot operations (enabling backups, taking or
+  deleting snapshots, rebuilding or restoring servers), as well as rescue,
+  firewalls, networks, load balancers, DNS, volumes, SSH key writes,
+  `server screenshot`, local VNC port forwarding, and Hetzner Inference API
+  management stay on their official surfaces: Console, API, or `hcloud`
+  directly.
 
 ## Evidence status
 
 - The install steps, CLI behavior, and product facts in these docs were
-  researched from official sources on 2026-10-09 and refreshed on 2026-10-31
-  (see `docs/SOURCES.md`).
+  researched from official sources on 2026-10-09 and refreshed through
+  2026-12-03 (see `docs/SOURCES.md`).
   Measured platform evidence is in `docs/VALIDATION.md`, including the
-  Windows pass with Python 3.11.7 and real `hcloud` 1.61.0 (offline and
-  live readiness, inventory, all catalog reads, and live `radar` stock
-  sweeps).
-- Changelog facts are current to the October 2026 entries observed. Always
-  re-check `https://docs.hetzner.cloud/changelog` before release-grade
-  claims.
+  Windows pass with Python 3.11.7 and real `hcloud` 1.61.0 and 1.70.1
+  (offline and live readiness, inventory, catalog reads, and live `radar`
+  stock sweeps). Upstream `hcloud v1.72.1` and new read-only/guard surfaces
+  are verified by mocked hermetic unit tests until live battle-tested.
+- Changelog facts are current through the December 2026 entries observed
+  (`2026-12-03`). Always re-check `https://docs.hetzner.cloud/changelog`
+  before release-grade claims.
 - Relative tier sizing in `docs/CTO-SIZING-AND-SNIPING.md` reflects
   Fractional CTO guidance; always read live per-location prices and
   availability through `legends-hetzner radar` or `catalog` at decision time.
@@ -33,12 +38,12 @@ What v0.1.3 does not do, what is untested, and where to check instead.
 ## MCP
 
 - No official MCP identified in reviewed official sources as of
-  2026-10-09. The check listed the public repositories under the official
-  `hetznercloud` organization (33 repos, none MCP-named) and searched the
-  web, which surfaced only community projects (ledger sources 28-31).
-  This is a qualified inference, not an exhaustive proof of absence.
-  Community MCP projects are not required, bundled, or endorsed by this
-  module. Agent access works through the wrapper, `hcloud`, and the API
+  2026-12-03. The check re-enumerated public repositories under the official
+  `hetznercloud` organization (no MCP/agent/skill/ai repository listed) and
+  reviewed prior web searches surfacing only community projects (ledger
+  sources 28-31). This is a qualified inference, not an exhaustive proof of
+  absence. Community MCP projects are not required, bundled, or endorsed by
+  this module. Agent access works through the wrapper, `hcloud`, and the API
   docs.
 
 ## Metadata and user data

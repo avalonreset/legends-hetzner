@@ -1,0 +1,219 @@
+{
+  "schema": "legends.routes/v1",
+  "module": "legends-hetzner",
+  "version": "0.2.0",
+  "read_only": false,
+  "default_read_only": true,
+  "upstream_pins": {
+    "hcloud_latest_verified": "v1.72.1",
+    "hcloud_security_floor": "v1.70.2",
+    "hcloud_security_advisory": "CVE-2026-111943",
+    "hcloud_recommended_min": "v1.72.0",
+    "hcloud_tested_versions": [
+      "1.61.0",
+      "1.70.1",
+      "1.72.1"
+    ],
+    "hcloud_python_reference": "v2.28.0",
+    "api_changelog_observed": "2026-12-03",
+    "api_changelog_url": "https://docs.hetzner.cloud/changelog"
+  },
+  "auth": {
+    "rule": "HCLOUD_TOKEN xor --context NAME",
+    "ambiguous_exit_code": 2,
+    "missing_exit_code": 5
+  },
+  "routes": [
+    {
+      "command": "doctor",
+      "mode": "offline",
+      "read_only": true,
+      "auth": "none",
+      "cost_tag": "$0",
+      "cost_usd": 0,
+      "hcloud_command": "hcloud version",
+      "description": "Offline Python 3.11+, hcloud binary presence, and hcloud version security-floor check (flags builds older than v1.70.2 CVE-2026-111943 or v1.72.0 as non-fatal warnings)."
+    },
+    {
+      "command": "doctor --live",
+      "mode": "live",
+      "read_only": true,
+      "auth": "explicit",
+      "cost_tag": "$0",
+      "cost_usd": 0,
+      "hcloud_command": "hcloud location list -o json",
+      "description": "Live read-only Hetzner Cloud location probe layered on top of offline readiness and hcloud version security checks."
+    },
+    {
+      "command": "resources",
+      "mode": "offline",
+      "read_only": true,
+      "auth": "none",
+      "cost_tag": "$0",
+      "cost_usd": 0,
+      "hcloud_command": null,
+      "description": "Resolve absolute paths to the installed agent recipe, routes.json, cloud-init baseline, vendored cto-legends router skill, and 16-file knowledge pack."
+    },
+    {
+      "command": "inventory",
+      "mode": "live",
+      "read_only": true,
+      "auth": "explicit",
+      "cost_tag": "$0",
+      "cost_usd": 0,
+      "hcloud_command": "hcloud server list -o json",
+      "description": "List all Hetzner Cloud servers in the active project with token redaction and strict JSON shape checks."
+    },
+    {
+      "command": "catalog [--kind all|server-types|locations|images|ssh-keys]",
+      "mode": "live",
+      "read_only": true,
+      "auth": "explicit",
+      "cost_tag": "$0",
+      "cost_usd": 0,
+      "hcloud_command": "hcloud <kind> list -o json",
+      "description": "Inspect live server types, locations, images, and SSH keys (with automatic read-only REST availability enrichment when older hcloud builds omit category/available)."
+    },
+    {
+      "command": "images [--type all|system|app|snapshot|backup] [--arch any|x86|arm]",
+      "mode": "live",
+      "read_only": true,
+      "auth": "explicit",
+      "cost_tag": "$0",
+      "cost_usd": 0,
+      "hcloud_command": "hcloud image list [--type TYPE] [--architecture ARCH] -o json",
+      "description": "Read-only image inventory filtered by type (system, app, snapshot, backup) and CPU architecture with size and deprecation summaries."
+    },
+    {
+      "command": "snapshots [--arch any|x86|arm]",
+      "mode": "live",
+      "read_only": true,
+      "auth": "explicit",
+      "cost_tag": "$0",
+      "cost_usd": 0,
+      "hcloud_command": "hcloud image list --type snapshot [--architecture ARCH] -o json",
+      "description": "Read-only snapshot inventory with total storage footprint and deprecation counts; zero mutations."
+    },
+    {
+      "command": "backups [--arch any|x86|arm]",
+      "mode": "live",
+      "read_only": true,
+      "auth": "explicit",
+      "cost_tag": "$0",
+      "cost_usd": 0,
+      "hcloud_command": "hcloud image list --type backup [--architecture ARCH] -o json",
+      "description": "Read-only automatic server backup inventory with size summary; zero mutations (backup existence is not restore proof)."
+    },
+    {
+      "command": "radar [--category cost_optimized|regular_purpose|general_purpose|all] [--locations LOCS] [--germany-only] [--arch any|x86|arm] [--types TYPES] [--watch] [--interval SECS] [--jitter SECS] [--max-polls N]",
+      "mode": "live",
+      "read_only": true,
+      "auth": "explicit",
+      "cost_tag": "$0",
+      "cost_usd": 0,
+      "hcloud_command": "hcloud server-type list -o json",
+      "guards": [
+        "min_interval_30s",
+        "bounded_max_polls_1_to_120",
+        "positive_jitter_0_to_60s"
+      ],
+      "description": "Sweep live European Cost-Optimized (CX/CAX) stock, prices, and Fractional CTO tier rankings with optional rate-limit-safe watch polling."
+    },
+    {
+      "command": "server plan --name NAME --type TYPE --location LOC --image IMG --ssh-key KEY [--ssh-key KEY...] [--user-data FILE] [--label k=v ...] --out FILE",
+      "mode": "offline",
+      "read_only": true,
+      "auth": "optional_context_binding",
+      "cost_tag": "$0",
+      "cost_usd": 0,
+      "hcloud_command": null,
+      "guards": [
+        "requires_ssh_key",
+        "refuses_retired_debian_11_image",
+        "warns_deprecated_fedora_43_image",
+        "refuses_overwrite",
+        "refuses_symlink_chain_and_windows_cfa",
+        "sha256_canonical_plan_hash"
+      ],
+      "description": "Write an immutable SHA-256 content-hashed server plan offline, binding --context, SSH keys, and user-data digest while rejecting retired debian-11 orders."
+    },
+    {
+      "command": "server preflight --plan FILE [--max-plan-age-hours H] [--allow-unavailable]",
+      "mode": "live",
+      "read_only": true,
+      "auth": "explicit",
+      "cost_tag": "$0",
+      "cost_usd": 0,
+      "hcloud_command": "hcloud server|server-type|location|image|ssh-key list -o json",
+      "guards": [
+        "plan_hash_and_age_check",
+        "planned_context_match",
+        "10_live_read_only_checks",
+        "blocks_retired_debian_11_and_deprecated_images"
+      ],
+      "description": "Verify plan integrity, context binding, and 10 live read-only provider checks with zero cloud writes."
+    },
+    {
+      "command": "server create --plan FILE --plan-hash sha256:... --approve [--dry-run] [--receipt FILE] [--max-plan-age-hours H] [--allow-unavailable]",
+      "mode": "live",
+      "read_only": false,
+      "auth": "explicit",
+      "cost_tag": "billable_unless_dry_run",
+      "cost_usd": null,
+      "hcloud_command": "hcloud server create ... -o json",
+      "guards": [
+        "requires_approve",
+        "requires_matching_plan_hash",
+        "supports_dry_run",
+        "requires_passing_10_check_preflight",
+        "single_cli_invocation_no_retry",
+        "live_describe_readback_verification",
+        "redacted_receipt_refuses_overwrite"
+      ],
+      "description": "Execute at most one guarded server create invocation after live preflight, confirm via describe readback, and emit a redacted receipt."
+    },
+    {
+      "command": "server snipe --plan FILE --plan-hash sha256:... --approve [--dry-run] [--receipt FILE] [--max-plan-age-hours H] [--allow-unavailable] [--interval SECS] [--jitter SECS] [--max-polls N]",
+      "mode": "live",
+      "read_only": false,
+      "auth": "explicit",
+      "cost_tag": "billable_unless_dry_run",
+      "cost_usd": null,
+      "hcloud_command": "hcloud server create ... -o json (only after confirmed available=true)",
+      "guards": [
+        "requires_approve",
+        "requires_matching_plan_hash",
+        "supports_dry_run",
+        "min_interval_30s",
+        "fail_fast_on_non_capacity_preflight_error",
+        "single_cli_invocation_no_retry",
+        "live_describe_readback_verification"
+      ],
+      "description": "Poll read-only preflight at jittered >=30s intervals until capacity opens, abort immediately on any non-capacity error, and execute at most one guarded create."
+    }
+  ],
+  "adjacent_official_surfaces": [
+    {
+      "surface": "hcloud server screenshot / local VNC port forwarding",
+      "introduced_in": "hcloud v1.71.0 (2026-11-26)",
+      "executed_by_wrapper": false,
+      "notes": "Direct official hcloud CLI commands for out-of-band server diagnostics."
+    },
+    {
+      "surface": "Hetzner Inference management API (experimental)",
+      "introduced_in": "hcloud v1.72.0 / v1.72.1 (2026-12-02 / 2026-12-03), API GA 2026-12-01",
+      "endpoints": [
+        "https://api.hetzner.com",
+        "https://inference.hetzner.com"
+      ],
+      "executed_by_wrapper": false,
+      "notes": "Manage Inference Tokens and list models via api.hetzner.com; send inference calls to inference.hetzner.com."
+    },
+    {
+      "surface": "Official Hetzner MCP server",
+      "status": "none_identified_as_of_2026-12-03",
+      "executed_by_wrapper": false,
+      "notes": "No official MCP repository exists under github.com/hetznercloud as of 2026-12-03; community MCP projects are not required or endorsed."
+    }
+  ]
+}

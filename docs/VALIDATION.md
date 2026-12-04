@@ -1,8 +1,8 @@
-# Validation for 0.1.7
+# Validation
 
-Observed 2026-10-09 and updated 2026-10-31. These results describe tested
-behavior, not a guarantee for every provider account, OS release or future API
-response.
+Observed 2026-10-09, updated 2026-10-31 and 2026-12-03. These results describe
+tested behavior, not a guarantee for every provider account, OS release or
+future API response.
 
 ## Platform and package checks
 
@@ -18,6 +18,15 @@ rate-limit interval bounds, and REST server-type availability enrichment for
 `hcloud 1.61.0`), knowledge-pack attachment checks, and the public release scan
 passed on Windows. Final release checks are recorded in the repository's
 checks workflow.
+
+For the 0.2.0 release, the mocked hermetic test suite was expanded to cover
+`doctor` `hcloud` version parsing and `CVE-2026-111943` (`v1.70.2`) /
+`v1.72.0` upgrade warnings without breaking offline readiness, offline and
+preflight guards for retired `debian-11` (`2026-11-30`) and deprecated
+`fedora-43` (`2026-11-12`), read-only `images`, `snapshots`, and `backups`
+inventory with redaction and strict JSON validation, and machine-discoverable
+`routes.json` parity. Live verification of the new read-only routes and
+`hcloud v1.72.1` binary behavior is tracked separately from mocked unit tests.
 
 Separate native fleet checks exercised an isolated wheel installation:
 

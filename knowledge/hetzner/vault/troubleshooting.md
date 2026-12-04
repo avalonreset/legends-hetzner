@@ -9,6 +9,11 @@ receipt statuses exactly.
 - `AUTH_MISSING` (exit 5): live command with neither. Provide one.
 - 401/403: wrong, revoked, or cross-project token. Tokens are per project.
 - `hcloud` not found: install per `onboarding.md` or use `--hcloud-bin`.
+- `HCLOUD_SECURITY_FLOOR` / `HCLOUD_UPDATE_RECOMMENDED` warning in `doctor`:
+  offline readiness still exits 0, but upgrade `hcloud` to at least `v1.70.2`
+  (`CVE-2026-111943`) and preferably `v1.72.0+` (latest verified `v1.72.1`).
+- `IMAGE_UNAVAILABLE` (exit 2): retired image such as `debian-11` (removed
+  2026-11-30); re-plan with `debian-12`, `debian-13`, or `ubuntu-24.04`.
 - Timeouts default 30s (`--timeout` 1-120). A create timeout is uncertain,
   never success.
 
@@ -41,7 +46,8 @@ receipt statuses exactly.
   Unblock needs a limit request after one month plus first paid invoice.
 - Datacenter endpoints: 410 Gone since 2026-10-01. Use locations.
 - `deprecated` field removed 2026-11-02; read `deprecation`.
-- Debian 11 unavailable for new servers after 2026-11-30.
+- Debian 11 unavailable for new servers since 2026-11-30 (guarded by wrapper);
+  Fedora 43 deprecated 2026-11-12 (unavailable after 2027-02-12).
 - Rescue: Debian-based PXE live environment, runs in memory. Console is
   for recovery; its VNC keyboard is not always reliable per the FAQ.
 

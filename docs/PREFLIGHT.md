@@ -52,9 +52,12 @@ explicit auth (see `docs/CTO-SIZING-AND-SNIPING.md` for Fractional CTO tier
 selection and rate-limit-safe sniping) and confirm:
 
 - The image is available for new servers and not deprecated. Debian 11 is
-  deprecated and unavailable for new servers after 2026-11-30; Fedora 42
-  and openSUSE 15 images are already unavailable; Fedora 44 and Ubuntu
-  26.04 were added 2026-05-18 (changelog; see `docs/API-CHANGES.md`).
+  unavailable for new servers since 2026-11-30 and is guarded by both
+  `server plan` (`IMAGE_UNAVAILABLE`, exit 2) and `server preflight`
+  (`image_not_deprecated`, exit 3). Fedora 43 was deprecated on 2026-11-12
+  (unavailable after 2027-02-12); Fedora 42 and openSUSE 15 are already
+  unavailable; Fedora 45 arrived 2026-12-01 alongside Fedora 44 and Ubuntu
+  26.04 (changelog; see `docs/API-CHANGES.md`).
 - The server type exists in the chosen location. Server types are
   per-location since 2025-09-24, and new types arrived 2025-10-16 while old
   shared-vCPU types were deprecated.

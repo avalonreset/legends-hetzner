@@ -54,8 +54,8 @@ Before any server can be created, `legends-hetzner server plan` writes an offlin
 
 | Surface | `legends-hetzner` Command | What It Verifies or Executes |
 | :--- | :--- | :--- |
-| **Environment Readiness** | `doctor [--live]` | Distinguishes offline Python 3.11+ and `hcloud` binary readiness from a live read-only Hetzner Cloud location probe. |
-| **Inventory & Catalog** | `inventory`, `catalog` | Audits existing servers and live `server-types`, `locations`, `images`, and `ssh-keys` with automatic secret token redaction. |
+| **Environment Readiness** | `doctor [--live]` | Distinguishes offline Python 3.11+ and `hcloud` binary readiness (including non-fatal security-floor and upgrade warnings) from a live read-only Hetzner Cloud location probe. |
+| **Inventory, Images & Catalog** | `inventory`, `catalog`, `images`, `snapshots`, `backups` | Audits existing servers, live `server-types`, `locations`, `images`, `ssh-keys`, snapshots, and automatic backups read-only with secret token redaction. |
 | **Stock Radar & Watch** | `radar [--watch]` | Sweeps live `cost_optimized` capacity across `fsn1`, `nbg1`, and `hel1`, ranks open tiers by Fractional CTO priority, and optionally watches at jittered intervals (`>= 30`s). |
 | **Immutable Plan & 10-Check Gate** | `server plan`, `server preflight` | Verifies `name_available`, `server_type_exists`, `location_exists`, `image_exists`, `ssh_keys_exist`, `location_supported`, `location_available`, `location_not_deprecated`, `image_not_deprecated`, and `arch_compatible`. |
 | **1-Shot Create & Capacity Sniper** | `server create`, `server snipe` | Requires explicit `--approve` and matching `--plan-hash`, polls sold-out tiers safely (`--interval >= 30`s, default `60`s + jitter), executes at most one create call, verifies via live readback, and writes a redacted receipt. |
@@ -111,9 +111,9 @@ All commands emit structured JSON on `stdout` and sanitized diagnostics on `stde
 
 | Exit Code | Constant | Meaning |
 | ---: | :--- | :--- |
-| `0` | `OK` | Command succeeded (`doctor`, `inventory`, `catalog`, `radar`, `server plan`, `server preflight`, `server create`, `server snipe`, `resources`). |
+| `0` | `OK` | Command succeeded (`doctor`, `inventory`, `catalog`, `images`, `snapshots`, `backups`, `radar`, `server plan`, `server preflight`, `server create`, `server snipe`, `resources`). |
 | `1` | `LOCAL_OR_CLI_ERROR` | Missing `hcloud` binary, non-zero `hcloud` exit on read-only probes, timeout, or invalid JSON output. |
-| `2` | `PLAN_OR_USAGE_ERROR` | Invalid CLI flags, tampered or stale plan file (`> 24`h), hash mismatch, missing `--approve`, ambiguous auth, or unsafe poll interval (`< 30`s). |
+| `2` | `PLAN_OR_USAGE_ERROR` | Invalid CLI flags, retired OS image (`IMAGE_UNAVAILABLE`), tampered or stale plan file (`> 24`h), hash mismatch, missing `--approve`, ambiguous auth, or unsafe poll interval (`< 30`s). |
 | `3` | `PREFLIGHT_BLOCKED` | One or more live preflight checks failed (`name_available`, `location_available`, `arch_compatible`, etc.), or a `--watch` / `snipe` window completed without open stock. |
 | `4` | `CREATE_OR_UNCERTAIN` | `hcloud server create` failed or returned an ambiguous result (`uncertain_exists`, `uncertain_missing`, `uncertain_unknown`); inspect the receipt and readback before retrying. |
 | `5` | `AUTH_MISSING` | Live provider command invoked without `HCLOUD_TOKEN` or `--context NAME`. |

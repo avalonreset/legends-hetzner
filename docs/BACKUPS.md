@@ -22,10 +22,13 @@ sources 11 and 12), observed 2026-10-09.
   a new one so all settings are current. Keep the public IP by disabling
   auto-delete on the Primary IP or detaching it before deletion.
 
-## Wrapper scope in v0.1.2
+## Wrapper scope
 
-The wrapper has no backup, snapshot, rebuild, or restore commands. Perform
-those operations in the Console, through the API, or with `hcloud`
+The wrapper provides read-only inventory for snapshots, automatic server
+backups, and filtered images (`legends-hetzner snapshots`,
+`legends-hetzner backups`, and `legends-hetzner images --type snapshot|backup`).
+Mutating backup, snapshot, rebuild, or restore operations remain outside the
+wrapper: perform those in the Console, through the API, or with `hcloud`
 directly, and keep the evidence in private records. Confirm exact `hcloud`
 flags with `--help` and the command manual (ledger source 7).
 

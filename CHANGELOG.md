@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.0 - 2026-12-03
+
+- Add semantic version parsing and security-floor checks to `legends-hetzner doctor`: flags `hcloud` builds older than `v1.70.2` (Go `CVE-2026-111943`) as `HCLOUD_SECURITY_FLOOR` and builds older than `v1.72.0` (latest verified `v1.72.1`) as `HCLOUD_UPDATE_RECOMMENDED` via non-fatal `warnings[]` without breaking offline readiness.
+- Add safe read-only `images [--type all|system|app|snapshot|backup] [--arch any|x86|arm]`, `snapshots [--arch any|x86|arm]`, and `backups [--arch any|x86|arm]` inventory subcommands over `hcloud image list`, with secret redaction, strict JSON shape checks, and storage/deprecation summaries (zero mutations).
+- Add offline and preflight image lifecycle guards for retired `debian-11` (and retired IDs `45557056`, `103907373`, unavailable since `2026-11-30`, exiting with `IMAGE_UNAVAILABLE`) plus non-blocking deprecation warnings for `fedora-43` (deprecated `2026-11-12`, unavailable after `2027-02-12`).
+- Add machine-discoverable root `routes.json` (`legends.routes/v1`), expose `routes`/`routes_exists` in `legends-hetzner resources`, package `routes.json` in wheels/sdists, and validate it in `scripts/check_release.py`.
+- Refresh upstream pins and changelog docs (`docs/CLI-CONTRACT.json`, `docs/SOURCES.md`, `docs/API-CHANGES.md`, `docs/LIMITATIONS.md`, `docs/AGENT-RECIPE.md`, `docs/BACKUPS.md`, `docs/ONBOARDING.md`, `docs/PREFLIGHT.md`, `docs/TROUBLESHOOTING.md`, and the 16-file knowledge pack) through `2026-12-03`: `hcloud v1.72.1`, `hcloud-python v2.28.0`, HTTP `Link` header deprecation (`2026-10-12`), network subnet type `server` deprecation (`2026-10-15`), volumes `assignee` (`2026-10-27`), `deprecated` boolean removal (`2026-11-02`), `fedora-43` deprecation (`2026-11-12`), `debian-11` removal (`2026-11-30`), `fedora-45` availability and Hetzner Inference API GA (`2026-12-01`). Replace dead RSS feed citations with `https://docs.hetzner.cloud/changelog` and remove stale internal version labels.
+- Enforce `* text=auto eol=lf` in `.gitattributes`.
+
 ## 0.1.8 - 2026-12-02
 
 - Ship canonical `cto-legends.com` homepage/documentation URLs, sync vendored `cto-legends` router skill pin (`ff90a8bd2348`), and standardize release artifact checksums.

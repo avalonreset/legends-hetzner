@@ -45,6 +45,55 @@ _CFA_PROTECTED_FOLDERS = (
     "OneDrive",
 )
 
+# Official Hetzner Cloud retired system images unavailable for new orders.
+RETIRED_SYSTEM_IMAGES: dict[str, dict[str, str]] = {
+    "debian-11": {
+        "image": "debian-11",
+        "retired_date": "2026-11-30",
+        "replacement": "debian-12, debian-13, or ubuntu-24.04",
+        "changelog_url": "https://docs.hetzner.cloud/changelog#2026-11-30-debian-11-image-is-unavailable-for-new-orders",
+        "reason": "Image 'debian-11' is unavailable for new Hetzner Cloud server orders since 2026-11-30.",
+    },
+    "45557056": {
+        "image": "debian-11",
+        "retired_date": "2026-11-30",
+        "replacement": "debian-12, debian-13, or ubuntu-24.04",
+        "changelog_url": "https://docs.hetzner.cloud/changelog#2026-11-30-debian-11-image-is-unavailable-for-new-orders",
+        "reason": "Image ID 45557056 (debian-11 x86) is unavailable for new Hetzner Cloud server orders since 2026-11-30.",
+    },
+    "103907373": {
+        "image": "debian-11",
+        "retired_date": "2026-11-30",
+        "replacement": "debian-12, debian-13, or ubuntu-24.04",
+        "changelog_url": "https://docs.hetzner.cloud/changelog#2026-11-30-debian-11-image-is-unavailable-for-new-orders",
+        "reason": "Image ID 103907373 (debian-11 arm) is unavailable for new Hetzner Cloud server orders since 2026-11-30.",
+    },
+}
+
+# Deprecated system images still orderable temporarily until removal date.
+DEPRECATED_SYSTEM_IMAGES: dict[str, dict[str, str]] = {
+    "fedora-43": {
+        "image": "fedora-43",
+        "deprecated_date": "2026-11-12",
+        "unavailable_after": "2027-02-12",
+        "replacement": "fedora-44 or fedora-45",
+        "changelog_url": "https://docs.hetzner.cloud/changelog#2026-11-12-fedora-43-image-is-deprecated",
+        "reason": "Image 'fedora-43' was deprecated on 2026-11-12 and will be unavailable for new orders after 2027-02-12.",
+    },
+}
+
+
+def check_image_lifecycle(image: str | None) -> dict[str, str] | None:
+    """Return structured lifecycle guard/warning for retired or deprecated system images."""
+    key = (image or "").strip().lower() if isinstance(image, str) else ""
+    if not key:
+        return None
+    if key in RETIRED_SYSTEM_IMAGES:
+        return {"code": "IMAGE_UNAVAILABLE", "severity": "error", **RETIRED_SYSTEM_IMAGES[key]}
+    if key in DEPRECATED_SYSTEM_IMAGES:
+        return {"code": "IMAGE_DEPRECATED", "severity": "warning", **DEPRECATED_SYSTEM_IMAGES[key]}
+    return None
+
 
 def _reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
     out: dict[str, object] = {}
@@ -240,13 +289,20 @@ def create_plan(name: str, server_type: str, location: str, image: str,
     img_val = (image or "").strip()
     if not st_val or not loc_val or not img_val:
         raise PlanError("PLAN_INVALID", "type, location, and image are required.")
+    img_clean = validate_identifier(img_val, "image")
+    lifecycle = check_image_lifecycle(img_clean)
+    if lifecycle and lifecycle["code"] == "IMAGE_UNAVAILABLE":
+        raise PlanError(
+            "IMAGE_UNAVAILABLE",
+            f"{lifecycle['reason']} Choose a supported image such as {lifecycle['replacement']}.",
+        )
     payload: dict = {
         "version": PLAN_VERSION,
         "tool": TOOL,
         "name": validate_name(name),
         "server_type": validate_identifier(st_val, "server_type"),
         "location": validate_identifier(loc_val, "location"),
-        "image": validate_identifier(img_val, "image"),
+        "image": img_clean,
         "ssh_keys": keys,
         "planned_context": binding,
         "user_data": None,
@@ -615,7 +671,33 @@ def preflight(payload: dict, auth: Auth, hcloud_bin: str = "hcloud",
         check("location_available", False, loc_data_note)
         check("location_not_deprecated", False, loc_data_note)
 
+    warnings: list[dict] = []
+    seen_warnings: set[tuple[str, str]] = set()
+    lifecycle_candidates: list[str] = [str(payload.get("image") or "")]
     if image_obj is not None:
+        if image_obj.get("name"):
+            lifecycle_candidates.append(str(image_obj.get("name")))
+        if image_obj.get("id") is not None:
+            lifecycle_candidates.append(str(image_obj.get("id")))
+    retired_notice: dict[str, str] | None = None
+    for candidate in lifecycle_candidates:
+        notice = check_image_lifecycle(candidate)
+        if notice is None:
+            continue
+        wkey = (notice["code"], notice["image"])
+        if wkey not in seen_warnings:
+            seen_warnings.add(wkey)
+            warnings.append(notice)
+        if notice["code"] == "IMAGE_UNAVAILABLE" and retired_notice is None:
+            retired_notice = notice
+
+    if retired_notice is not None:
+        check(
+            "image_not_deprecated",
+            False,
+            f"{retired_notice['reason']} Choose a supported image such as {retired_notice['replacement']}.",
+        )
+    elif image_obj is not None:
         if _is_deprecated(image_obj):
             check("image_not_deprecated", False, f"image {payload['image']!r} is deprecated.")
         else:
@@ -638,7 +720,7 @@ def preflight(payload: dict, auth: Auth, hcloud_bin: str = "hcloud",
         check("arch_compatible", False, "type or image missing; cannot check architecture.")
 
     failures = [c for c in checks if not c["ok"]]
-    return {"passed": not failures, "checks": checks, "failures": failures}
+    return {"passed": not failures, "checks": checks, "failures": failures, "warnings": warnings}
 
 
 def _field_matches(obj_val, want: str) -> bool | None:

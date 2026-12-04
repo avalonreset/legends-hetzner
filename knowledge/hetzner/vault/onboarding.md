@@ -6,9 +6,10 @@ Source: official setup tutorial
 
 ## Install `hcloud`
 
-Research-time latest was v1.70.1 (published 2026-10-06). QA for module
-v0.1.2 should use v1.70.1 unless the releases page shows newer. Manual
-installs do not auto-update.
+Latest verified upstream release is v1.72.1 (2026-12-03). Minimum security
+floor is v1.70.2 (Go `CVE-2026-111943`), and v1.72.0+ is recommended.
+`legends-hetzner doctor` emits non-fatal upgrade warnings for older builds.
+Manual installs do not auto-update.
 
 - Windows: `winget install HetznerCloud.CLI` or `scoop install hcloud`
   (not maintained by Hetzner per the tutorial).
@@ -17,7 +18,7 @@ installs do not auto-update.
 - Pinned manual binary with checksum verification (Linux 64-bit shown):
 
   ```bash
-  HCLOUD_VERSION=1.70.1
+  HCLOUD_VERSION=1.72.1
   curl -sSLO "https://github.com/hetznercloud/cli/releases/download/v${HCLOUD_VERSION}/hcloud-linux-amd64.tar.gz"
   curl -sSLO "https://github.com/hetznercloud/cli/releases/download/v${HCLOUD_VERSION}/checksums.txt"
   grep hcloud-linux-amd64.tar.gz checksums.txt | sha256sum -c -

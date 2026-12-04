@@ -1,7 +1,7 @@
 # Fractional CTO sizing and rate-limit-safe sniping
 
 This guide captures the Fractional CTO hardware selection doctrine and the
-rate-limit-safe stock-sniping workflow built into `legends-hetzner` v0.1.4.
+rate-limit-safe stock-sniping workflow built into `legends-hetzner`.
 For exact CLI flags and exit codes, `docs/CLI-CONTRACT.json` is authoritative.
 
 ## 1. Why the Cost-Optimized line is the primary target

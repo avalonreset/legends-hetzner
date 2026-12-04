@@ -2,12 +2,12 @@
   "schema": "legends.knowledge-pack/v1",
   "id": "hetzner",
   "module": "legends-hetzner",
-  "version": "0.1.8",
+  "version": "0.2.0",
   "entrypoint": "index.md",
   "files": [
     {
       "path": "api-changes.md",
-      "sha256": "e418675ec314c1b35270c319471cecad4e9d7dfed6ceaf8cd59276401b45cd69"
+      "sha256": "5e81644928072d6016fa0719430ffb672cb56d6623c78f51d2f4b216fc699e44"
     },
     {
       "path": "auth-contexts.md",
@@ -15,7 +15,7 @@
     },
     {
       "path": "backups-restore.md",
-      "sha256": "de0e9c9c488355a5c87297b9e0d9a123093e22a0c77da9214f06e6498c9a3e89"
+      "sha256": "0173f95235b106f94bfbba28adfa8652016c7250b94d15870393b8b05554f2bd"
     },
     {
       "path": "coolify-boundary.md",
@@ -27,23 +27,23 @@
     },
     {
       "path": "index.md",
-      "sha256": "d91912df635992ed8c2012e5a7619bd6a4a6b4d605311b161fd42c09efdbdf8a"
+      "sha256": "18fa05adea9ea9808a4e8faa7f293596c747b3e08b4a0f4335aa262ffb51a382"
     },
     {
       "path": "limitations.md",
-      "sha256": "fefce4932433a000466cf34b903037ba02e9bed8f429e289ead473b726b7030a"
+      "sha256": "4f9f507ee39a782fbb8ca8c1f0de46ac12d10cf2b9420f9e7f12676444c47727"
     },
     {
       "path": "onboarding.md",
-      "sha256": "b53cf9a95b36d6941e3a6306b2dda8c4363c5a5f28f28300f6a6b9d0e6d0c53a"
+      "sha256": "f7060078dffd1b4adc8a8fe0dba13d4dd3f10d0d3f8f1724eb8dad4c7ef2287b"
     },
     {
       "path": "preflight.md",
-      "sha256": "36badc2d63d0b6850a049ea7304e85adf947fc4d01d073a129462b887e5ca97b"
+      "sha256": "e3ed5ea351f2f4ab0475e301e4df00a550266c3e1d3fd2575287ffbe53ee6e61"
     },
     {
       "path": "sources.md",
-      "sha256": "0fce183b043ebf30b1e8989a1e5458dea30b33405374f02ac16b3a8c8fcf2156"
+      "sha256": "dc024cfb97995cc236ac64fb5bcad1d1158e8cb592d89f4eb80a5fe2402b9140"
     },
     {
       "path": "ssh-bootstrap.md",
@@ -67,7 +67,7 @@
     },
     {
       "path": "troubleshooting.md",
-      "sha256": "8d219b9880115ac2d100f631c17250914eb276cf7e3828d786e1b5666b059472"
+      "sha256": "5e565649e86aa7c6bddc7e267410ad1e8f10e58a39db7c5ed1709f5d5074fdcd"
     }
   ],
   "ontology": {

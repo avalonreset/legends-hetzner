@@ -1,23 +1,26 @@
 # Sources
 
-Ledger for this shelf. All web sources observed 2026-10-09. Official
-sources are authoritative; community sources are labeled and never the
-basis for a guarantee.
+Ledger for this shelf. Product docs observed 2026-10-09; API changelog, CLI
+releases, SDK references, and MCP enumeration re-verified through 2026-12-03.
+Official sources are authoritative; community sources are labeled and never
+the basis for a guarantee.
 
 ## Official API and CLI
 
 - API reference: `https://docs.hetzner.cloud/`
-- Changelog: `https://docs.hetzner.cloud/changelog`
-- Changelog feed: `https://docs.hetzner.cloud/changelog/feed.rss`
+- Changelog (canonical HTML; older RSS URLs like `rss.xml` return HTTP 404):
+  `https://docs.hetzner.cloud/changelog`
 - CLI repo: `https://github.com/hetznercloud/cli`
-- CLI releases (v1.70.1, 2026-10-06):
+- CLI releases (latest verified v1.72.1, 2026-12-03; security floor v1.70.2
+  for CVE-2026-111943; v1.71.0 `server screenshot` + local VNC port forwarding;
+  v1.72.0 experimental Inference API at `api.hetzner.com` / `inference.hetzner.com`):
   `https://github.com/hetznercloud/cli/releases/latest`
 - Setup tutorial (dated 2026-09-07):
   `https://github.com/hetznercloud/cli/blob/main/docs/tutorials/setup-hcloud-cli.md`
 - Command manual: `https://github.com/hetznercloud/cli/tree/main/docs`
 - API token doc:
   `https://docs.hetzner.com/cloud/api/getting-started/generating-api-token/`
-- Org repos (33 listed, none MCP-named):
+- Org repos (re-checked 2026-12-02, none MCP-named):
   `https://api.github.com/orgs/hetznercloud/repos?per_page=100`
 
 ## Official product docs
@@ -41,7 +44,8 @@ basis for a guarantee.
 - cloud-config tutorial:
   `https://community.hetzner.com/tutorials/basic-cloud-config/`
 - SSH how-to: `https://community.hetzner.com/tutorials/howto-ssh-key`
-- Python lib: `https://github.com/hetznercloud/hcloud-python`
+- Python lib (`hcloud-python` v2.28.0, 2026-12-02; reference only):
+  `https://github.com/hetznercloud/hcloud-python`
 - Go lib: `https://github.com/hetznercloud/hcloud-go`
 - Terraform provider:
   `https://github.com/hetznercloud/terraform-provider-hcloud`
@@ -59,13 +63,14 @@ basis for a guarantee.
 - `https://pypi.org/project/hetzner-mcp/`
 
 Finding: no official MCP identified in reviewed official sources as of
-2026-10-09. Qualified inference, not exhaustive proof of absence.
+2026-12-03. Qualified inference, not exhaustive proof of absence.
 
 ## Module and Empire contracts
 
 - Pack contract:
   `https://github.com/avalonreset/cto-legends/blob/main/docs/MODULE-KNOWLEDGE.md`
-- Wrapper syntax: `docs/CLI-CONTRACT.json` in the installed module.
+- Wrapper syntax and route catalog: `docs/CLI-CONTRACT.json` and `routes.json`
+  in the installed module.
 - Attach engine: `legends-empire` knowledge-packs doc:
   `https://github.com/avalonreset/legends-empire/blob/main/docs/knowledge-packs.md`
 

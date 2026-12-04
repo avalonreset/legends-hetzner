@@ -1,6 +1,6 @@
 # Hetzner Cloud reference shelf
 
-Attached reference for module `legends-hetzner` v0.1.3. This shelf holds
+Attached reference for module `legends-hetzner`. This shelf holds
 generic, source-cited runbooks for agent-operated Hetzner Cloud work with
 the official `hcloud` CLI. It carries no private inventories, credentials,
 addresses, or customer data.

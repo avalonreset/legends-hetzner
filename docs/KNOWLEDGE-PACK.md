@@ -9,7 +9,7 @@ reference shelf, not a vault and not a skill.
 - Schema: `legends.knowledge-pack/v1`
 - Id: `hetzner`
 - Module: `legends-hetzner`
-- Version: `0.1.3`
+- Version: declared in `knowledge/hetzner/pack.json`
 - Entrypoint: `index.md`
 - Suggested home: `wiki/library/legends-hetzner/hetzner`
 - Ontology kind: `library`

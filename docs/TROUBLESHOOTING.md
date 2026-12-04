@@ -15,6 +15,15 @@ values exactly.
   in the Console and update the context.
 - `hcloud` not found: install per `docs/ONBOARDING.md`, or point the
   wrapper at the executable with `--hcloud-bin PATH`.
+- `HCLOUD_SECURITY_FLOOR` or `HCLOUD_UPDATE_RECOMMENDED` warning in `doctor`:
+  offline readiness still exits 0, but your `hcloud` CLI is older than the
+  `v1.70.2` security floor (`CVE-2026-111943`) or recommended `v1.72.0+`
+  baseline (latest verified `v1.72.1`). Upgrade via your platform installer
+  or GitHub Releases with `checksums.txt`.
+- `IMAGE_UNAVAILABLE` (exit 2) on `server plan`: requested image (such as
+  retired `debian-11` or its IDs `45557056` / `103907373`) is unavailable
+  for new orders since 2026-11-30. Re-plan with a supported image such as
+  `debian-12`, `debian-13`, or `ubuntu-24.04`.
 - Timeouts: the default per-call timeout is 30 seconds (`--timeout SECS`,
   range 1-120). A timeout on a create attempt is reported as uncertain,
   never as success.
@@ -67,14 +76,16 @@ values exactly.
   needs a limit request after one month and the first paid invoice
   (official FAQ).
 - Datacenter endpoints return 410 Gone since 2026-10-01. Use locations.
-- The `deprecated` response field is removed 2026-11-02; read `deprecation`
+- The `deprecated` response field was removed 2026-11-02; read `deprecation`
   instead. See `docs/API-CHANGES.md`.
 - EC2-compatible metadata routes (`/2009-04-04/...`, `/latest/...`) are
   removed; the native `/hetzner/v1/*` routes are the officially documented
   ones (changelog 2026-06-30). Read exact paths from the Server Metadata
   section of the API reference.
-- Debian 11 images are deprecated and unavailable for new servers after
-  2026-11-30. Pick a supported image.
+- Debian 11 images became unavailable for new servers on 2026-11-30 and are
+  guarded by `server plan` and `server preflight`. Fedora 43 was deprecated
+  on 2026-11-12 (unavailable after 2027-02-12); prefer `debian-12`,
+  `debian-13`, `ubuntu-24.04`, `fedora-44`, or `fedora-45`.
 
 ## Rescue and console
 

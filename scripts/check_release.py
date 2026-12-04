@@ -24,7 +24,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-TOOL_VERSION = "0.1.8"
+TOOL_VERSION = "0.2.0"
 FAIL = "FAIL"
 WARN = "WARN"
 MAX_PER_CODE_PATH = 10
@@ -700,6 +700,14 @@ def check_manifest(gate: Gate) -> None:
     contract = _load_json(contract_path)
     if isinstance(contract, dict) and contract.get("version"):
         versions["contract"] = str(contract.get("version"))
+    routes_path = root / "routes.json"
+    if routes_path.is_file():
+        routes_doc = _load_json(routes_path)
+        if routes_doc is None or not isinstance(routes_doc, dict):
+            gate.add(FAIL, "manifest", "JSON_INVALID",
+                     "invalid JSON payload", routes_path)
+        elif routes_doc.get("version"):
+            versions["routes"] = str(routes_doc.get("version"))
     if len(set(versions.values())) > 1:
         detail = ", ".join(f"{k}={v}" for k, v in sorted(versions.items()))
         gate.add(FAIL, "manifest", "VERSION_SKEW",
@@ -762,6 +770,7 @@ def check_manifest(gate: Gate) -> None:
         "THIRD_PARTY_NOTICES.md",
         ".legends-module",
         ".legends-router-pin",
+        "routes.json",
         "docs/router-provenance.json",
     ):
         if not (root / name).is_file():

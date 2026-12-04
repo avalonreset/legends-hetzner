@@ -7,9 +7,12 @@ if this page drifts.
 
 ## 1. Install `hcloud`
 
-Latest release at research time was v1.70.1, published 2026-10-06 (ledger
-source 5). QA and remote verification for this module version should use
-v1.70.1 unless the releases page shows a newer version; record the exact
+Latest verified upstream release is v1.72.1 (2026-12-03, ledger source 5).
+Minimum security floor is v1.70.2 (Go `CVE-2026-111943` fix), and v1.72.0+
+is recommended for full upstream command coverage (`server screenshot`,
+local VNC port forwarding, and experimental Hetzner Inference API commands).
+`legends-hetzner doctor` inspects your installed `hcloud` version and emits
+a non-fatal upgrade warning when below v1.70.2 or v1.72.0. Record the exact
 version verified. Manual installs do not auto-update. The tutorial warns
 that some third-party package repositories ship outdated versions.
 
@@ -29,7 +32,7 @@ Otherwise use a pinned manual binary with checksum verification (Linux
 release):
 
 ```bash
-HCLOUD_VERSION=1.70.1
+HCLOUD_VERSION=1.72.1
 curl -sSLO "https://github.com/hetznercloud/cli/releases/download/v${HCLOUD_VERSION}/hcloud-linux-amd64.tar.gz"
 curl -sSLO "https://github.com/hetznercloud/cli/releases/download/v${HCLOUD_VERSION}/checksums.txt"
 grep hcloud-linux-amd64.tar.gz checksums.txt | sha256sum -c -
@@ -38,8 +41,8 @@ rm hcloud-linux-amd64.tar.gz checksums.txt
 ```
 
 The `checksums.txt` asset and the `releases/download/v<VERSION>/` URL shape
-were verified against the v1.70.1 release metadata (ledger source 5). Do
-not install a binary whose checksum fails.
+follow the official release layout (ledger source 5). Do not install a
+binary whose checksum fails.
 
 Two further upstream options from the tutorial, with caveats:
 

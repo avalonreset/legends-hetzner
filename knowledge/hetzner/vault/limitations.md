@@ -4,21 +4,23 @@
   Ubuntu 24.04 server creation/readback, SSH, cloud-init and cleanup.
   This does not validate live writes from macOS/Linux clients, every
   image/type/location combination, application health, or backup restores.
-- No wrapper commands for backups, snapshots, rebuilds, rescue,
-  firewalls, networks, load balancers, DNS, volumes, images, or SSH key
-  management. Use official surfaces directly.
+- Read-only `images`, `snapshots`, and `backups` inventory is supported.
+  Mutating backup/snapshot operations, rebuilds, rescue, firewalls, networks,
+  load balancers, DNS, volumes, SSH key writes, `server screenshot`, local
+  VNC port forwarding, and Hetzner Inference API commands stay on official
+  surfaces directly.
 - Facts here were researched from official sources on 2026-10-09 and refreshed
-  on 2026-10-31 (see `sources.md`). Measured platform evidence is in
+  through 2026-12-03 (see `sources.md`). Measured platform evidence is in
   `docs/VALIDATION.md`, including the Windows live read-only pass with real
-  `hcloud` 1.61.0 and live `radar` stock sweeps.
+  `hcloud` 1.61.0 and 1.70.1 and live `radar` stock sweeps.
 - Re-check `https://docs.hetzner.cloud/changelog` before release-grade
   claims. Relative tier sizing in `cto-sizing-and-sniping.md` is Fractional
   CTO guidance; always read live per-location prices and availability via
   `legends-hetzner radar` or `catalog` at decision time.
 - MCP: no official MCP identified in reviewed official sources as of
-  2026-10-09 (org enumeration plus web search surfaced community projects
-  only). Qualified inference, not exhaustive proof. No MCP is required,
-  bundled, or endorsed.
+  2026-12-03 (org enumeration plus prior web search surfaced community
+  projects only). Qualified inference, not exhaustive proof. No MCP is
+  required, bundled, or endorsed.
 - Server Metadata is official with documented `/hetzner/v1/*` routes;
   EC2-compatible routes were removed 2026-08-01. Metadata serves user
   data back, so user data is a bootstrap channel, not a secret store.

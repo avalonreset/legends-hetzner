@@ -41,13 +41,11 @@ def _code_to_exit(code: str) -> int:
     if code in ("PLAN_INVALID", "PLAN_TAMPERED", "PLAN_STALE", "PLAN_HASH_MISMATCH",
                 "PLAN_VERSION", "PLAN_NOT_FOUND", "PLAN_EXISTS", "PLAN_CONTEXT_MISMATCH",
                 "NEED_APPROVAL", "AUTH_AMBIGUOUS", "AUTH_INVALID_CONTEXT",
-                "AUTH_LEAK_REFUSED", "USERDATA_INVALID", "RECEIPT_EXISTS",
-                "RECEIPT_PATH_INVALID", "RADAR_INVALID_FILTER",
+                "AUTH_LEAK_REFUSED", "USERDATA_INVALID", "IMAGE_UNAVAILABLE",
+                "RECEIPT_EXISTS", "RECEIPT_PATH_INVALID", "RADAR_INVALID_FILTER",
                 "RADAR_INVALID_INTERVAL", "RADAR_INTERVAL_TOO_LOW",
                 "RADAR_INVALID_JITTER", "RADAR_JITTER_OUT_OF_RANGE",
                 "RADAR_WATCH_REQUIRED", "RADAR_POLLS_OUT_OF_RANGE"):
-        return EXIT_USAGE
-    if code in ("USERDATA_INVALID",):
         return EXIT_USAGE
     return EXIT_GENERAL
 
@@ -80,6 +78,46 @@ def build_parser() -> argparse.ArgumentParser:
     catalog_p = sub.add_parser("catalog", help="List types/locations/images/keys as JSON.")
     catalog_p.add_argument("--kind", default="all",
                            choices=["all", "server-types", "locations", "images", "ssh-keys"])
+
+    images_p = sub.add_parser(
+        "images",
+        help="List Hetzner images filtered by type (snapshot/backup/system/app) read-only.",
+    )
+    images_p.add_argument(
+        "--type",
+        default="all",
+        dest="image_type",
+        choices=["all", "system", "app", "snapshot", "backup"],
+        help="Filter images by type (default all).",
+    )
+    images_p.add_argument(
+        "--arch",
+        default="any",
+        choices=["any", "x86", "arm"],
+        help="Filter images by architecture (default any).",
+    )
+
+    snapshots_p = sub.add_parser(
+        "snapshots",
+        help="List Hetzner snapshots as JSON (live read-only).",
+    )
+    snapshots_p.add_argument(
+        "--arch",
+        default="any",
+        choices=["any", "x86", "arm"],
+        help="Filter snapshots by architecture (default any).",
+    )
+
+    backups_p = sub.add_parser(
+        "backups",
+        help="List Hetzner server backups as JSON (live read-only).",
+    )
+    backups_p.add_argument(
+        "--arch",
+        default="any",
+        choices=["any", "x86", "arm"],
+        help="Filter backups by architecture (default any).",
+    )
 
     radar_p = sub.add_parser(
         "radar",
@@ -230,13 +268,41 @@ def main(argv: list[str] | None = None) -> int:
         _print_json(resources_mod.resolve())
         return 0
 
-    if args.command in ("inventory", "catalog"):
+    if args.command in ("inventory", "catalog", "images", "snapshots", "backups"):
         try:
             auth = resolve_auth(args.context)
             if args.command == "inventory":
                 _print_json(inv_mod.inventory_servers(auth, hcloud_bin, timeout))
-            else:
+            elif args.command == "catalog":
                 _print_json(inv_mod.catalog(auth, args.kind, hcloud_bin, timeout))
+            elif args.command == "images":
+                _print_json(
+                    inv_mod.inventory_images(
+                        auth,
+                        image_type=args.image_type,
+                        arch=args.arch,
+                        hcloud_bin=hcloud_bin,
+                        timeout=timeout,
+                    )
+                )
+            elif args.command == "snapshots":
+                _print_json(
+                    inv_mod.inventory_snapshots(
+                        auth,
+                        arch=args.arch,
+                        hcloud_bin=hcloud_bin,
+                        timeout=timeout,
+                    )
+                )
+            else:
+                _print_json(
+                    inv_mod.inventory_backups(
+                        auth,
+                        arch=args.arch,
+                        hcloud_bin=hcloud_bin,
+                        timeout=timeout,
+                    )
+                )
             return 0
         except ValueError as exc:
             return _fail("PLAN_INVALID", str(exc))
@@ -276,8 +342,21 @@ def main(argv: list[str] | None = None) -> int:
                     planned_context=args.context,
                 )
                 out = servers_mod.write_plan_file(plan_obj, args.out)
-                _print_json({"ok": True, "plan_hash": plan_obj["plan_hash"], "out": out,
-                             "planned_context": plan_obj["plan"].get("planned_context")})
+                warnings: list[dict] = []
+                lifecycle = servers_mod.check_image_lifecycle(args.image)
+                if lifecycle is not None:
+                    warnings.append(lifecycle)
+                    sys.stderr.write(
+                        f"warning [{lifecycle['code']}] {lifecycle['reason']} "
+                        f"Consider {lifecycle['replacement']}.\n"
+                    )
+                _print_json({
+                    "ok": True,
+                    "plan_hash": plan_obj["plan_hash"],
+                    "out": out,
+                    "planned_context": plan_obj["plan"].get("planned_context"),
+                    "warnings": warnings,
+                })
                 return 0
             except HCloudError as exc:
                 return _fail(exc.code, str(exc), exc.stderr)

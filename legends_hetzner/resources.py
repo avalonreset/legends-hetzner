@@ -8,6 +8,7 @@ from pathlib import Path
 from . import __version__
 
 RECIPE_REL = Path("docs") / "AGENT-RECIPE.md"
+ROUTES_REL = Path("routes.json")
 PACK_REL = Path("knowledge")
 CLOUD_INIT_REL = Path("cloud-init")
 SKILL_REL = Path("skills") / "cto-legends"
@@ -106,6 +107,7 @@ def resolve() -> dict:
             source = "missing"
             base = Path(__file__).resolve().parent.parent
     recipe = (base / RECIPE_REL).resolve()
+    routes = (base / ROUTES_REL).resolve()
     pack_dir = (base / PACK_REL).resolve()
     cloud_init = (base / CLOUD_INIT_REL).resolve()
     skill = (base / SKILL_REL).resolve()
@@ -114,6 +116,8 @@ def resolve() -> dict:
         "root": str(base.resolve()),
         "recipe": str(recipe),
         "recipe_exists": recipe.is_file(),
+        "routes": str(routes),
+        "routes_exists": routes.is_file(),
         "pack_dir": str(pack_dir),
         "pack_exists": pack_dir.is_dir(),
         "pack_files": _pack_files(pack_dir),
