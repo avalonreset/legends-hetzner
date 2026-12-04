@@ -205,6 +205,23 @@ def _declared_emails(root: Path) -> set[str]:
     return out
 
 
+def check_line_endings(gate: Gate) -> None:
+    """Reject CR/CRLF line endings in working-tree text files."""
+    for path in iter_text_files(gate.root):
+        try:
+            raw = path.read_bytes()
+        except OSError:
+            continue
+        if b"\r" in raw:
+            gate.add(
+                FAIL,
+                "hygiene",
+                "CRLF_LINE_ENDING",
+                "text file contains CR/CRLF bytes; normalize to pure LF",
+                path,
+            )
+
+
 def check_fingerprints(gate: Gate) -> None:
     allowed_emails = _declared_emails(gate.root)
     for path in iter_text_files(gate.root):
@@ -708,6 +725,17 @@ def check_manifest(gate: Gate) -> None:
                      "invalid JSON payload", routes_path)
         elif routes_doc.get("version"):
             versions["routes"] = str(routes_doc.get("version"))
+    pack_ver_path = root / "knowledge" / "hetzner" / "pack.json"
+    if pack_ver_path.is_file():
+        pack_ver_doc = _load_json(pack_ver_path)
+        if isinstance(pack_ver_doc, dict) and pack_ver_doc.get("version"):
+            versions["pack"] = str(pack_ver_doc.get("version"))
+    citation_path = root / "CITATION.cff"
+    if citation_path.is_file():
+        citation_text = read_text_quiet(citation_path) or ""
+        cit_ver = re.search(r'(?m)^version\s*:\s*["\']?([^"\'\s#]+)["\']?', citation_text)
+        if cit_ver:
+            versions["citation"] = cit_ver.group(1)
     if len(set(versions.values())) > 1:
         detail = ", ".join(f"{k}={v}" for k, v in sorted(versions.items()))
         gate.add(FAIL, "manifest", "VERSION_SKEW",
@@ -984,6 +1012,7 @@ def check_assets(gate: Gate) -> None:
 
 def run_all(root: Path, fingerprints: Path | None = None) -> Gate:
     gate = Gate(root)
+    check_line_endings(gate)
     check_fingerprints(gate)
     if fingerprints is not None:
         check_private_fingerprints(gate, fingerprints)

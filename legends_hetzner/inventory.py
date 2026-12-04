@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from . import TOOL, __version__
 from .hcloud import Auth, HCloudError, redact_obj, require_live_auth, run_json
+from .servers import check_image_lifecycle
 
 CATALOG_KINDS: dict[str, list[str]] = {
     "server-types": ["server-type", "list", "-o", "json"],
@@ -30,21 +31,29 @@ def _as_list(data, what: str) -> list:
 
 
 def _image_is_deprecated(item: dict) -> bool:
-    dep = item.get("deprecation")
-    if isinstance(dep, dict):
-        return bool(dep)
-    if dep is not None:
+    if "deprecation" in item:
+        dep = item.get("deprecation")
+        if isinstance(dep, dict):
+            return bool(dep)
+        if dep is not None:
+            return True
+        return bool(item.get("deprecated", False))
+    if bool(item.get("deprecated", False)):
         return True
-    return bool(item.get("deprecated", False))
+    for candidate in (item.get("name"), item.get("id")):
+        if candidate is None:
+            continue
+        if check_image_lifecycle(str(candidate)) is not None:
+            return True
+    return False
 
 
 def _summarize_images(items: list) -> dict:
     by_type: dict[str, int] = {}
     total_size_gb = 0.0
     deprecated_count = 0
-    for item in items:
-        if not isinstance(item, dict):
-            continue
+    dict_items = [item for item in items if isinstance(item, dict)]
+    for item in dict_items:
         img_type = str(item.get("type") or "unknown").strip().lower() or "unknown"
         by_type[img_type] = by_type.get(img_type, 0) + 1
         size = item.get("image_size")
@@ -56,6 +65,7 @@ def _summarize_images(items: list) -> dict:
         "by_type": dict(sorted(by_type.items())),
         "total_image_size_gb": round(total_size_gb, 4),
         "deprecated_count": deprecated_count,
+        "deprecation_field_present": all("deprecation" in item for item in dict_items),
     }
 
 

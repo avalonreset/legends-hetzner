@@ -56,6 +56,48 @@ class TestDoctorSecurityFloor(unittest.TestCase):
         self.assertIsNone(doctor.parse_hcloud_version(""))
         self.assertIsNone(doctor.parse_hcloud_version(None))
 
+    def test_parse_hcloud_version_path_prefix_and_redaction(self):
+        # F-08: anchored hcloud version beats version-shaped directory prefixes
+        win_path = "C:" + "\\" + "Program Files" + "\\" + "hcloud-1.60.0" + "\\" + "hcloud.exe version 1.72.1"
+        self.assertEqual(
+            doctor.parse_hcloud_version(win_path),
+            (1, 72, 1, None),
+        )
+        self.assertEqual(
+            doctor.parse_hcloud_version("/opt/hcloud-1.72.1/bin/hcloud 1.61.0"),
+            (1, 61, 0, None),
+        )
+        self.assertEqual(doctor.parse_hcloud_version("1.72.1"), (1, 72, 1, None))
+
+        # F-03: doctor.offline() and doctor.live() redact secrets in version output and errors
+        with patch.dict(os.environ, {"HCLOUD_TOKEN": "tok-doc-secret-999"}, clear=False), \
+                patch.object(doctor, "which_hcloud", return_value="/usr/bin/hcloud"), \
+                patch.object(doctor, "run", return_value="hcloud dev Authorization: Basic dXNlcjpwYXNz tok-doc-secret-999\n"):
+            rep = doctor.offline()
+        blob = json.dumps(rep)
+        self.assertNotIn("dXNlcjpwYXNz", blob)
+        self.assertNotIn("tok-doc-secret-999", blob)
+        self.assertIn("[REDACTED]", rep["hcloud_version"])
+        self.assertEqual(rep["warnings"][0]["code"], "HCLOUD_VERSION_UNPARSED")
+
+        with patch.dict(os.environ, {"HCLOUD_TOKEN": "tok-doc-err-888"}, clear=False), \
+                patch.object(doctor, "which_hcloud", return_value="/usr/bin/hcloud"), \
+                patch.object(doctor, "run", side_effect=hcloud.HCloudError("HCLOUD_EXIT", "failed token=leak_off_1")):
+            rep_err = doctor.offline()
+        self.assertNotIn("leak_off_1", json.dumps(rep_err))
+
+        with patch.dict(os.environ, {"HCLOUD_TOKEN": "tok-doc-live-777"}, clear=False), \
+                patch.object(doctor, "which_hcloud", return_value="/usr/bin/hcloud"), \
+                patch.object(doctor, "run", return_value="hcloud 1.72.1\n"), \
+                patch.object(
+                    doctor, "run_json",
+                    side_effect=hcloud.HCloudError("HCLOUD_EXIT", "Authorization: Basic bGl2ZV9sZWFr", stderr="secret=stderr_leak"),
+                ):
+            rep_live = doctor.live(_auth_token())
+        live_blob = json.dumps(rep_live)
+        self.assertNotIn("bGl2ZV9sZWFr", live_blob)
+        self.assertNotIn("stderr_leak", live_blob)
+
     def test_below_security_floor_warns_without_breaking_offline_readiness(self):
         for raw, expected_detected in (
             ("hcloud 1.61.0\n", "1.61.0"),
@@ -455,6 +497,106 @@ class TestReadOnlyImagesSnapshotsBackups(unittest.TestCase):
                 rc_bad = cli.main(["snapshots"])
         self.assertEqual(rc_bad, cli.EXIT_GENERAL)
         self.assertIn("HCLOUD_BAD_JSON", err.getvalue())
+
+    def test_context_mode_images_hcloud_161_detects_fedora_43_deprecation(self):
+        # F-05: In --context mode on hcloud 1.61.0 (no REST enrichment and no "deprecation" key),
+        # inventory.images still detects fedora-43 deprecation and flags deprecation_field_present=False.
+        def fake_161_images(argv, auth, timeout=None, hcloud_bin="hcloud"):
+            return [
+                {"id": 342035601, "name": "fedora-43", "type": "system", "architecture": "x86", "image_size": None, "deprecated": None},
+                {"id": 463322880, "name": "fedora-45", "type": "system", "architecture": "x86", "image_size": None, "deprecated": None},
+            ]
+
+        env_clean = {k: v for k, v in os.environ.items() if k != "HCLOUD_TOKEN"}
+        with patch.dict(os.environ, env_clean, clear=True), \
+                patch.object(inventory, "run_json", side_effect=fake_161_images):
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = cli.main(["--context", "proj-a", "images", "--type", "system", "--arch", "x86"])
+        self.assertEqual(rc, 0)
+        data = json.loads(buf.getvalue())
+        self.assertEqual(data["summary"]["deprecated_count"], 1)
+        self.assertFalse(data["summary"]["deprecation_field_present"])
+
+        # By numeric ID alone when name is absent
+        self.assertTrue(inventory._image_is_deprecated({"id": 342035605, "name": None, "deprecated": None}))
+        # When "deprecation" field is present on all records, deprecation_field_present is True
+        summary_modern = inventory._summarize_images([
+            {"id": 463322880, "name": "fedora-45", "type": "system", "deprecation": None},
+        ])
+        self.assertTrue(summary_modern["deprecation_field_present"])
+        self.assertEqual(summary_modern["deprecated_count"], 0)
+
+    def test_leading_zero_image_ids_and_uppercase_selectors(self):
+        # F-05: Leading-zero numeric IDs caught by check_image_lifecycle() and create_plan()
+        for retired_id in ("045557056", "0045557056", "0103907373"):
+            with self.subTest(retired_id=retired_id):
+                notice = servers.check_image_lifecycle(retired_id)
+                self.assertIsNotNone(notice)
+                self.assertEqual(notice["code"], "IMAGE_UNAVAILABLE")
+                with self.assertRaises(servers.PlanError) as ctx:
+                    servers.create_plan("web-1", "cx23", "fsn1", retired_id, ["key-a"])
+                self.assertEqual(ctx.exception.code, "IMAGE_UNAVAILABLE")
+
+        for dep_id in ("0342035601", "0342035605"):
+            with self.subTest(dep_id=dep_id):
+                notice = servers.check_image_lifecycle(dep_id)
+                self.assertIsNotNone(notice)
+                self.assertEqual(notice["code"], "IMAGE_DEPRECATED")
+
+        # F-05: Uppercase CX23 / FSN1 / UBUNTU-24.04 pass all 10 preflight checks and readback
+        def fake_catalog(argv, auth, timeout=None, hcloud_bin="hcloud"):
+            key = " ".join(argv[:2])
+            if key == "server list":
+                return []
+            if key == "server-type list":
+                return [{
+                    "id": 101, "name": "cx23", "architecture": "x86",
+                    "locations": [{"id": 1, "name": "fsn1", "available": True, "deprecation": None}],
+                }]
+            if key == "location list":
+                return [{"id": 1, "name": "fsn1"}]
+            if key == "image list":
+                return [
+                    {"id": 10, "name": "ubuntu-24.04", "architecture": "x86", "deprecation": None},
+                    {"id": 342035601, "name": "fedora-43", "architecture": "x86", "deprecated": None},
+                ]
+            if key == "ssh-key list":
+                return [{"id": 4242, "name": "key-a"}]
+            if key == "server describe":
+                return {
+                    "id": 77, "name": "web-up",
+                    "server_type": {"id": 101, "name": "cx23"},
+                    "location": {"id": 1, "name": "fsn1"},
+                    "image": {"id": 10, "name": "ubuntu-24.04"},
+                }
+            raise AssertionError(f"unexpected {argv}")
+
+        plan_upper = servers.create_plan("web-up", "CX23", "FSN1", "UBUNTU-24.04", ["key-a"])["plan"]
+        pf_upper = servers.preflight(plan_upper, _auth_token(), runner_json=fake_catalog)
+        self.assertTrue(pf_upper["passed"], pf_upper["failures"])
+        rb_upper = servers._readback(
+            "77", _auth_token(), "hcloud", 10, fake_catalog,
+            expected_id=77, expected_name="web-up", payload=plan_upper,
+        )
+        self.assertTrue(rb_upper["found"], rb_upper)
+
+        # Leading-zero numeric selectors for type/location/image/ssh-key pass
+        plan_zeros = servers.create_plan("web-up", "0101", "01", "010", ["04242"])["plan"]
+        pf_zeros = servers.preflight(plan_zeros, _auth_token(), runner_json=fake_catalog)
+        self.assertTrue(pf_zeros["passed"], pf_zeros["failures"])
+
+        # Uppercase FEDORA-43 passes image_exists + arch_compatible, failing only image_not_deprecated
+        plan_fed = servers.create_plan("web-fed", "CX23", "FSN1", "FEDORA-43", ["key-a"])["plan"]
+        pf_fed = servers.preflight(plan_fed, _auth_token(), runner_json=fake_catalog)
+        self.assertFalse(pf_fed["passed"])
+        self.assertEqual([f["check"] for f in pf_fed["failures"]], ["image_not_deprecated"])
+
+        # SSH key names remain case-sensitive exact match
+        plan_bad_key = servers.create_plan("web-key", "CX23", "FSN1", "UBUNTU-24.04", ["KEY-A"])["plan"]
+        pf_bad_key = servers.preflight(plan_bad_key, _auth_token(), runner_json=fake_catalog)
+        self.assertFalse(pf_bad_key["passed"])
+        self.assertEqual([f["check"] for f in pf_bad_key["failures"]], ["ssh_keys_exist"])
 
 
 class TestHcloud161ImageEnrichmentAndPreflightRegression(unittest.TestCase):
@@ -920,6 +1062,17 @@ class TestRoutesAndContractDiscoverability(unittest.TestCase):
 
         for cmd_name in ("images", "snapshots", "backups"):
             self.assertIn(cmd_name, contract["commands"])
+            self.assertIn("deprecation_field_present", contract["commands"][cmd_name]["output"])
+
+        # F-09: contract key & smoke script parity
+        self.assertIn("cto_strategy", contract["commands"]["radar"]["output"])
+        self.assertIn("cloud_init_exists", contract["commands"]["resources"]["output"])
+        self.assertIn("skills_cto_legends_exists", contract["commands"]["resources"]["output"])
+        self.assertIn("user_data_sha256", contract["receipt"]["shape"])
+        smoke_src = (ROOT / "scripts" / "smoke_installed_resources.py").read_text(encoding="utf-8")
+        self.assertIn('report["routes_exists"] is True', smoke_src)
+        wf_src = (ROOT / ".github" / "workflows" / "checks.yml").read_text(encoding="utf-8")
+        self.assertIn('"routes_exists"', wf_src)
 
     def test_dead_rss_urls_removed_from_docs(self):
         for rel in (

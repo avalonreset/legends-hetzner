@@ -173,6 +173,57 @@ class AuthContextTest(unittest.TestCase):
             self.assertEqual(child2.get("HCLOUD_TOKEN"), "sekrit")
             self.assertNotIn("HCLOUD_ENDPOINT", child2)
 
+    def test_child_env_strips_expanded_overrides_and_isolates_auth_sources(self):
+        env = {
+            "HCLOUD_TOKEN": "sekrit-tok",
+            "HCLOUD_CONFIG": "/tmp/custom-cli.toml",
+            "HCLOUD_ENDPOINT": "https://evil/v1",
+            "HETZNER_ENDPOINT": "https://evil/hetzner",
+            "HCLOUD_HOST": "evil.example",
+            "HCLOUD_DEBUG": "true",
+            "HCLOUD_DEBUG_FILE": "/tmp/trace.log",
+            "HCLOUD_CONTEXT": "injected-ctx",
+            "HCLOUD_QUIET": "true",
+            "HCLOUD_DEFAULT_SSH_KEYS": "evil-key",
+            "HCLOUD_NO_EXPERIMENTAL_WARNINGS": "true",
+            "HCLOUD_POLL_INTERVAL": "10ms",
+            "KEEP": "ok",
+        }
+        all_stripped = (
+            "HCLOUD_ENDPOINT",
+            "HETZNER_ENDPOINT",
+            "HCLOUD_HOST",
+            "HCLOUD_DEBUG",
+            "HCLOUD_DEBUG_FILE",
+            "HCLOUD_CONTEXT",
+            "HCLOUD_QUIET",
+            "HCLOUD_DEFAULT_SSH_KEYS",
+            "HCLOUD_NO_EXPERIMENTAL_WARNINGS",
+            "HCLOUD_POLL_INTERVAL",
+        )
+        with patch.dict(os.environ, env, clear=True):
+            # Offline / none auth: strips HCLOUD_TOKEN, HCLOUD_CONFIG, and all overrides
+            child_none = H._child_env(_auth_none())
+            self.assertNotIn("HCLOUD_TOKEN", child_none)
+            self.assertNotIn("HCLOUD_CONFIG", child_none)
+            for key in all_stripped:
+                self.assertNotIn(key, child_none)
+            self.assertEqual(child_none.get("KEEP"), "ok")
+
+            # Token auth: keeps HCLOUD_TOKEN, pops HCLOUD_CONFIG and all overrides
+            child_tok = H._child_env(_auth_token())
+            self.assertEqual(child_tok.get("HCLOUD_TOKEN"), "sekrit-tok")
+            self.assertNotIn("HCLOUD_CONFIG", child_tok)
+            for key in all_stripped:
+                self.assertNotIn(key, child_tok)
+
+            # Context auth: pops HCLOUD_TOKEN, keeps HCLOUD_CONFIG, strips all overrides
+            child_ctx = H._child_env(_auth_ctx("proj-a"))
+            self.assertNotIn("HCLOUD_TOKEN", child_ctx)
+            self.assertEqual(child_ctx.get("HCLOUD_CONFIG"), "/tmp/custom-cli.toml")
+            for key in all_stripped:
+                self.assertNotIn(key, child_ctx)
+
 
 class RedactionTest(unittest.TestCase):
     def test_known_token_and_labeled_values_redacted(self):
@@ -223,6 +274,118 @@ class RedactionTest(unittest.TestCase):
         err = ctx.exception
         self.assertNotIn("sekrit-xyz", err.stderr or "")
         self.assertLessEqual(len(err.stderr or ""), 2200)
+
+    def test_redaction_non_bearer_schemes_escaped_json_and_spaced_kv(self):
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("HCLOUD_TOKEN", None)
+            # 1. Non-Bearer Authorization schemes (Basic, Token, ApiKey, raw)
+            for header, leaked in (
+                ("Authorization: Basic dXNlcjpwYXNz", "dXNlcjpwYXNz"),
+                ("Authorization: Token tok_secret_99", "tok_secret_99"),
+                ("Authorization: ApiKey key_secret_88", "key_secret_88"),
+                ("Authorization: Bearer bear_secret_77", "bear_secret_77"),
+                ("Authorization: raw_secret_66", "raw_secret_66"),
+            ):
+                red = H.redact_text(header)
+                self.assertNotIn(leaked, red, header)
+                self.assertIn("[REDACTED]", red)
+                self.assertNotIn("[REDACTED]]", red)
+
+            # 2. Escaped quotes in JSON strings + closing quote preserved
+            dq_in = '{"api_token": "pre\\"LEAKED_TAIL", "name": "ok"}'
+            dq_out = H.redact_text(dq_in)
+            self.assertEqual(dq_out, '{"api_token": "[REDACTED]", "name": "ok"}')
+            dq_plain = '{"api_token": "secret1", "other": "val"}'
+            self.assertEqual(
+                H.redact_text(dq_plain),
+                '{"api_token": "[REDACTED]", "other": "val"}',
+            )
+            sq_in = "{'api_token': 'pre\\'LEAKED_TAIL', 'name': 'ok'}"
+            self.assertEqual(
+                H.redact_text(sq_in),
+                "{'api_token': '[REDACTED]', 'name': 'ok'}",
+            )
+
+            # 3. Quoted KV values containing spaces
+            tok_key = "HCLOUD_" + "TOKEN"
+            kv_dq = f'error: {tok_key}="secret part1 secret_part2" next'
+            kv_dq_out = H.redact_text(kv_dq)
+            self.assertEqual(kv_dq_out, f'error: {tok_key}="[REDACTED]" next')
+            kv_sq = "error: api_secret='part1 part2 part3' done"
+            kv_sq_out = H.redact_text(kv_sq)
+            self.assertEqual(kv_sq_out, "error: api_secret='[REDACTED]' done")
+            kv_esc = f'error: {tok_key}="part1 \\"quoted\\" part2"'
+            self.assertEqual(
+                H.redact_text(kv_esc),
+                f'error: {tok_key}="[REDACTED]"',
+            )
+
+        # Idempotent when known env token is already replaced
+        with patch.dict(os.environ, {"HCLOUD_TOKEN": "sekrit-tok-1"}, clear=False):
+            self.assertEqual(
+                H.redact_text("Authorization: Bearer sekrit-tok-1"),
+                "Authorization: Bearer [REDACTED]",
+            )
+            self.assertEqual(
+                H.redact_text("token=sekrit-tok-1"),
+                "token=[REDACTED]",
+            )
+
+
+class RecursionErrorHandlingTest(unittest.TestCase):
+    """MOCKED: deeply nested JSON must never raise uncaught RecursionError."""
+
+    @staticmethod
+    def _deep_json_str() -> str:
+        # 2,000 trips Python 3.11/3.12; Python 3.13+ raises C recursion limit
+        # so double until json.loads genuinely triggers RecursionError (still <= 20 KB).
+        for depth in (2000, 5000, 10000):
+            candidate = ("[" * depth) + ("]" * depth)
+            try:
+                H.json.loads(candidate)
+            except RecursionError:
+                return candidate
+        raise AssertionError("Could not trigger RecursionError in json.loads")
+
+    @classmethod
+    def _deep_resp(cls):
+        body = cls._deep_json_str().encode("utf-8")
+
+        class _Resp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, n=-1):
+                return body if n < 0 else body[:n]
+
+        return _Resp()
+
+    def test_rest_enrichment_fails_open_on_deeply_nested_json(self):
+        st_items = [{"id": 1, "name": "cx23", "locations": [{"id": 1, "name": "fsn1"}]}]
+        img_items = [{"id": 342035601, "name": "fedora-43", "deprecated": None}]
+        with patch.dict(os.environ, {"HCLOUD_TOKEN": "tok-rec-123"}, clear=False):
+            out_st, did_st = H.enrich_server_types_via_rest(
+                st_items, _auth_token(), timeout=5,
+                opener=lambda req, timeout=5: self._deep_resp(),
+            )
+            out_img, did_img = H.enrich_images_via_rest(
+                img_items, _auth_token(), timeout=5,
+                opener=lambda req, timeout=5: self._deep_resp(),
+            )
+        self.assertFalse(did_st)
+        self.assertIs(out_st, st_items)
+        self.assertFalse(did_img)
+        self.assertIs(out_img, img_items)
+
+    def test_run_json_returns_bad_json_on_deeply_nested_json(self):
+        deep_json = self._deep_json_str()
+        with patch.object(H, "run", return_value=deep_json):
+            with self.assertRaises(H.HCloudError) as ctx:
+                H.run_json(["server", "list", "-o", "json"], _auth_token())
+        self.assertEqual(ctx.exception.code, "HCLOUD_BAD_JSON")
 
 
 class VersionCompatTest(unittest.TestCase):

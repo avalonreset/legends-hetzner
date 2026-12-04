@@ -10,6 +10,7 @@ no-resource.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import math
@@ -35,6 +36,7 @@ _IDENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 _CONTEXT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _HASH_RE = re.compile(r"^sha256:[0-9a-fA-F]{64}$")
 _DARWIN_SYSTEM_SYMLINKS = (Path("/var"), Path("/tmp"), Path("/etc"))
+_REPARSE_TAG_NAME_SURROGATE = 0x20000000
 _CFA_PROTECTED_FOLDERS = (
     "Desktop",
     "Documents",
@@ -99,11 +101,26 @@ DEPRECATED_SYSTEM_IMAGES: dict[str, dict[str, str]] = {
 }
 
 
+def _norm_numeric(value: str) -> str:
+    cleaned = (value or "").strip()
+    if cleaned.isascii() and cleaned.isdigit():
+        return str(int(cleaned))
+    return cleaned
+
+
+def _item_id_str(item: dict) -> str:
+    raw_id = item.get("id")
+    if raw_id is None or isinstance(raw_id, bool):
+        return ""
+    return _norm_numeric(str(raw_id))
+
+
 def check_image_lifecycle(image: str | None) -> dict[str, str] | None:
     """Return structured lifecycle guard/warning for retired or deprecated system images."""
     key = (image or "").strip().lower() if isinstance(image, str) else ""
     if not key:
         return None
+    key = _norm_numeric(key)
     if key in RETIRED_SYSTEM_IMAGES:
         return {"code": "IMAGE_UNAVAILABLE", "severity": "error", **RETIRED_SYSTEM_IMAGES[key]}
     if key in DEPRECATED_SYSTEM_IMAGES:
@@ -120,22 +137,61 @@ def _reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]
     return out
 
 
+def _is_reparse_link(candidate: Path, st: os.stat_result) -> bool:
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    if bool(getattr(st, "st_reparse_tag", 0) & _REPARSE_TAG_NAME_SURROGATE):
+        return True
+    is_junction = getattr(os.path, "isjunction", None)
+    if callable(is_junction):
+        try:
+            if is_junction(candidate):
+                return True
+        except OSError as exc:
+            if exc.errno not in (errno.ENOENT, errno.ENOTDIR):
+                raise
+    try:
+        if candidate.is_symlink():
+            return True
+    except OSError as exc:
+        if exc.errno not in (errno.ENOENT, errno.ENOTDIR):
+            raise
+    return False
+
+
 def check_no_symlink_chain(path: Path, exc_cls, code: str, message: str) -> None:
     """Reject symlink/reparse targets across the full ancestor chain.
 
+    Walks top-down before lexical collapse (preserving unnormalized `..`
+    components) and again after lexical collapse when `..` is present.
     Exempts standard macOS system root symlinks (/var, /tmp, /etc).
+    Fails closed on stat errors other than ENOENT/ENOTDIR.
     """
     current = path.expanduser()
     if not current.is_absolute():
-        current = Path.cwd() / current
-    for candidate in (current, *current.parents):
-        if sys.platform == "darwin" and candidate in _DARWIN_SYSTEM_SYMLINKS:
-            continue
-        try:
-            if candidate.is_symlink():
+        if current.drive and current.drive.lower() != Path.cwd().drive.lower():
+            base = Path(os.path.abspath(current.drive + "."))
+            current = base / str(current)[len(current.drive):]
+        else:
+            current = Path.cwd() / current
+    chains: list[Path] = [current]
+    if ".." in current.parts:
+        collapsed = Path(os.path.normpath(str(current)))
+        if collapsed != current:
+            chains.append(collapsed)
+    for target in chains:
+        for candidate in (*reversed(target.parents), target):
+            if sys.platform == "darwin" and candidate in _DARWIN_SYSTEM_SYMLINKS:
+                continue
+            try:
+                st = os.lstat(candidate)
+                is_link = _is_reparse_link(candidate, st)
+            except OSError as exc:
+                if exc.errno in (errno.ENOENT, errno.ENOTDIR):
+                    continue
+                raise exc_cls(code, message) from None
+            if is_link:
                 raise exc_cls(code, message)
-        except OSError:
-            continue
 
 
 def check_not_cfa_protected(path: Path, exc_cls, code: str) -> None:
@@ -146,17 +202,22 @@ def check_not_cfa_protected(path: Path, exc_cls, code: str) -> None:
         resolved = path.expanduser().resolve()
     except OSError:
         resolved = path.expanduser()
-    roots: list[Path] = []
+    roots: list[tuple[str, Path]] = []
     for env_key in ("USERPROFILE", "OneDrive", "OneDriveConsumer", "OneDriveCommercial"):
         val = (os.environ.get(env_key) or "").strip()
         if val:
             try:
-                roots.append(Path(val).resolve())
+                roots.append((env_key, Path(val).resolve()))
             except OSError:
-                roots.append(Path(val))
+                roots.append((env_key, Path(val)))
     protected_lower = {f.lower() for f in _CFA_PROTECTED_FOLDERS}
-    for root in roots:
-        if root.name.lower() == "onedrive":
+    for env_key, root in roots:
+        root_name = root.name.lower()
+        if (
+            env_key.lower().startswith("onedrive")
+            or root_name == "onedrive"
+            or root_name.startswith("onedrive - ")
+        ):
             if resolved == root or root in resolved.parents:
                 raise exc_cls(
                     code,
@@ -166,11 +227,13 @@ def check_not_cfa_protected(path: Path, exc_cls, code: str) -> None:
             rel = resolved.relative_to(root)
         except ValueError:
             continue
-        if rel.parts and rel.parts[0].lower() in protected_lower:
-            raise exc_cls(
-                code,
-                f"Refusing to write inside Windows Controlled Folder Access path: {path}",
-            )
+        if rel.parts:
+            first = rel.parts[0].lower()
+            if first in protected_lower or first.startswith("onedrive - "):
+                raise exc_cls(
+                    code,
+                    f"Refusing to write inside Windows Controlled Folder Access path: {path}",
+                )
 
 
 def _read_bounded_bytes(path: Path, max_bytes: int, exc_cls, not_found_code: str, invalid_code: str, label: str) -> bytes:
@@ -391,7 +454,7 @@ def load_plan(plan_path: str, expected_hash: str | None = None,
     try:
         raw = raw_bytes.decode("utf-8")
         obj = json.loads(raw, object_pairs_hook=_reject_duplicate_keys)
-    except (UnicodeDecodeError, ValueError, json.JSONDecodeError) as exc:
+    except (UnicodeDecodeError, ValueError, json.JSONDecodeError, RecursionError) as exc:
         raise PlanError("PLAN_INVALID", f"Plan file unreadable: {exc}.") from None
     payload = obj.get("plan") if isinstance(obj, dict) else None
     embedded = obj.get("plan_hash") if isinstance(obj, dict) else None
@@ -438,9 +501,13 @@ def load_plan(plan_path: str, expected_hash: str | None = None,
     if user_data is not None:
         if not isinstance(user_data, str) or not isinstance(digest, str):
             raise PlanError("PLAN_TAMPERED", "user-data digest block is malformed.")
-        actual = PLAN_HASH_PREFIX + _sha_hex(user_data.encode("utf-8"))
+        raw_ud = user_data.encode("utf-8")
+        actual = PLAN_HASH_PREFIX + _sha_hex(raw_ud)
         if actual != digest:
             raise PlanError("PLAN_TAMPERED", "user-data digest mismatch (tampered plan).")
+        validate_user_data(raw_ud)
+    elif digest is not None:
+        raise PlanError("PLAN_TAMPERED", "user-data digest present without user-data.")
     try:
         created = datetime.fromisoformat(str(payload.get("created_at", "")).replace("Z", "+00:00"))
     except (ValueError, TypeError):
@@ -500,16 +567,33 @@ def validate_receipt_path(receipt_path: str | None, *, overwrite: bool = False) 
     check_no_symlink_chain(
         target, CreateError, "RECEIPT_PATH_INVALID", f"Refusing symlinked receipt path: {target}."
     )
-    probe = target.parent / f".lh-receipt-probe-{os.getpid()}"
+    probe = target.parent / f".lh-receipt-probe-{os.getpid()}-{os.urandom(8).hex()}"
+    flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_EXCL
+        | getattr(os, "O_BINARY", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+    )
+    created = False
+    fd: int | None = None
     try:
-        probe.write_text("ok", encoding="utf-8")
+        fd = os.open(str(probe), flags, 0o600)
+        created = True
+        os.write(fd, b"ok")
     except OSError as exc:
         raise CreateError("RECEIPT_PATH_INVALID", f"Receipt path not writable: {exc}.") from None
     finally:
-        try:
-            probe.unlink()
-        except OSError:
-            pass
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if created:
+            try:
+                probe.unlink()
+            except OSError:
+                pass
 
 
 def _names(items: list, *fields: str) -> set[str]:
@@ -526,12 +610,26 @@ def _names(items: list, *fields: str) -> set[str]:
     return out
 
 
-def _find(items: list, value: str) -> dict | None:
+def _find(items: list, value: str, *, case_insensitive: bool = True) -> dict | None:
     want = (value or "").strip()
+    if not want:
+        return None
+    want_num = _norm_numeric(want)
+    # Exact name or normalized numeric ID match first.
     for item in items:
         if not isinstance(item, dict):
             continue
-        if item.get("name") == want or str(item.get("id", "")) == want:
+        item_id = _item_id_str(item)
+        if item.get("name") == want or (item_id and item_id == want_num):
+            return item
+    if not case_insensitive:
+        return None
+    want_lower = want.lower()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        name = item.get("name")
+        if isinstance(name, str) and name.lower() == want_lower:
             return item
     return None
 
@@ -544,14 +642,27 @@ def _find_image(images: list, value: str, type_arch: str | None) -> dict | None:
     numeric ID pins that record and may fail incompatible, as it should.
     """
     want = (value or "").strip()
-    candidates = [i for i in images
-                  if isinstance(i, dict)
-                  and (i.get("name") == want or str(i.get("id", "")) == want)]
+    if not want:
+        return None
+    want_num = _norm_numeric(want)
+    want_lower = want.lower()
+    candidates = [
+        i for i in images
+        if isinstance(i, dict)
+        and (i.get("name") == want or (_item_id_str(i) and _item_id_str(i) == want_num))
+    ]
+    if not candidates:
+        candidates = [
+            i for i in images
+            if isinstance(i, dict)
+            and isinstance(i.get("name"), str)
+            and i.get("name").lower() == want_lower
+        ]
     if not candidates:
         return None
     if len(candidates) == 1:
         return candidates[0]
-    exact = [i for i in candidates if str(i.get("id", "")) == want]
+    exact = [i for i in candidates if _item_id_str(i) and _item_id_str(i) == want_num]
     if exact:
         return exact[0]
     if type_arch:
@@ -565,9 +676,17 @@ def _location_entry_matches(entry: dict, want: str) -> bool:
     """Match hcloud 1.61 ({id,name}) and newer ({location,...}) shapes."""
     if not isinstance(entry, dict):
         return False
-    if entry.get("location") == want or entry.get("name") == want:
-        return True
-    return str(entry.get("id", "")) == want
+    target = (want or "").strip()
+    if not target:
+        return False
+    target_lower = target.lower()
+    target_num = _norm_numeric(target)
+    for field in ("location", "name"):
+        val = entry.get(field)
+        if isinstance(val, str) and val.strip().lower() == target_lower:
+            return True
+    entry_id = _item_id_str(entry)
+    return bool(entry_id and entry_id == target_num)
 
 
 def _is_deprecated(obj: dict) -> bool:
@@ -626,7 +745,7 @@ def preflight(payload: dict, auth: Auth, hcloud_bin: str = "hcloud",
           f"image {payload['image']!r} {'found' if image_obj else 'missing'}.")
 
     key_list = probe(["ssh-key", "list", "-o", "json"], "ssh-key list")
-    missing = [k for k in payload.get("ssh_keys", []) if _find(key_list, k) is None]
+    missing = [k for k in payload.get("ssh_keys", []) if _find(key_list, k, case_insensitive=False) is None]
     check("ssh_keys_exist", not missing,
           f"missing ssh-keys: {', '.join(missing)}." if missing else f"{len(payload.get('ssh_keys', []))} ssh-key(s) found.")
 
@@ -752,14 +871,22 @@ def _field_matches(obj_val, want: str) -> bool | None:
     """True if matches, False if present-but-different, None if absent."""
     if obj_val is None or obj_val == "":
         return None
+    want_s = str(want).strip()
+    want_low = want_s.lower()
+    want_num = _norm_numeric(want_s)
     if isinstance(obj_val, dict):
-        names = {str(v) for v in (obj_val.get("name"), obj_val.get("id")) if v not in (None, "")}
-        if not names:
+        name = obj_val.get("name")
+        oid = _item_id_str(obj_val)
+        has_name = name not in (None, "")
+        if not has_name and not oid:
             return None
-        return str(want) in names
-    if isinstance(obj_val, str):
-        return obj_val == str(want)
-    return str(obj_val) == str(want)
+        if has_name and str(name).strip().lower() == want_low:
+            return True
+        if oid and oid == want_num:
+            return True
+        return False
+    val_s = str(obj_val).strip()
+    return val_s.lower() == want_low or _norm_numeric(val_s) == want_num
 
 
 def _readback(selector: str, auth: Auth, hcloud_bin: str,
@@ -996,7 +1123,7 @@ def create_from_plan(plan_path: str, expected_hash: str, approve: bool, dry_run:
                 pass
     try:
         created = json.loads(stdout) if stdout.strip() else None
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, RecursionError):
         readback = _readback(payload["name"], auth, hcloud_bin, timeout, runner_json,
                              expected_name=payload["name"])
         status = _uncertain_status(readback)

@@ -42,13 +42,18 @@ def _png(name: str, width: int, height: int) -> bytes:
                        width, height, b"\x08\x02\x00\x00\x00")
 
 
+def _write_lf(path: Path, text: str) -> None:
+    path.write_bytes(text.replace("\r\n", "\n").encode("utf-8"))
+
+
 def write_clean_tree(root: Path) -> None:
     (root / "legends_hetzner").mkdir(parents=True)
-    (root / "legends_hetzner" / "__init__.py").write_text(
-        '__version__ = "0.1.0"\n', encoding="utf-8")
-    (root / "pyproject.toml").write_text(
+    _write_lf(root / "legends_hetzner" / "__init__.py", '__version__ = "0.1.0"\n')
+    _write_lf(
+        root / "pyproject.toml",
         '[project]\nname="x"\nversion="0.1.0"\n'
-        'requires-python=">=3.11"\nlicense="MIT"\n', encoding="utf-8")
+        'requires-python=">=3.11"\nlicense="MIT"\n',
+    )
     for name in (
         "README.md",
         "LICENSE",
@@ -58,35 +63,39 @@ def write_clean_tree(root: Path) -> None:
         ".legends-module",
         ".legends-router-pin",
     ):
-        (root / name).write_text("ok\n", encoding="utf-8")
-    (root / ".gitignore").write_text(".env\n*.pem\n*.key\n",
-                                     encoding="utf-8")
-    (root / "routes.json").write_text(
+        _write_lf(root / name, "ok\n")
+    _write_lf(
+        root / "CITATION.cff",
+        'cff-version: 1.2.0\ntitle: "legends-hetzner"\nversion: "0.1.0"\n',
+    )
+    _write_lf(root / ".gitignore", ".env\n*.pem\n*.key\n")
+    _write_lf(
+        root / "routes.json",
         json.dumps({"schema": "legends.routes/v1", "module": "legends-hetzner",
-                    "version": "0.1.0", "routes": []}),
-        encoding="utf-8",
+                    "version": "0.1.0", "routes": []}) + "\n",
     )
     (root / "docs").mkdir()
-    (root / "docs" / "AGENT-RECIPE.md").write_text("# r\n", encoding="utf-8")
+    _write_lf(root / "docs" / "AGENT-RECIPE.md", "# r\n")
     skill_dir = root / "skills" / "cto-legends"
     skill_dir.mkdir(parents=True)
     (skill_dir / "SKILL.md").write_bytes(b"# skill\n")
     skill_digest = hashlib.sha256((skill_dir / "SKILL.md").read_bytes()).hexdigest()
-    (root / "docs" / "router-provenance.json").write_text(
-        json.dumps({"sha256": skill_digest}), encoding="utf-8"
+    _write_lf(
+        root / "docs" / "router-provenance.json",
+        json.dumps({"sha256": skill_digest}) + "\n",
     )
     vault = root / "knowledge" / "hetzner" / "vault"
     vault.mkdir(parents=True)
     (vault / "index.md").write_bytes(b"# i\n")
     digest = hashlib.sha256((vault / "index.md").read_bytes()).hexdigest()
     pack = {"schema": "legends.knowledge-pack/v1",
-            "module": "legends-hetzner", "entrypoint": "index.md",
+            "module": "legends-hetzner", "version": "0.1.0",
+            "entrypoint": "index.md",
             "files": [{"path": "index.md", "sha256": digest}]}
-    (root / "knowledge" / "hetzner" / "pack.json").write_text(
-        json.dumps(pack), encoding="utf-8")
+    _write_lf(root / "knowledge" / "hetzner" / "pack.json", json.dumps(pack) + "\n")
     flows = root / ".github" / "workflows"
     flows.mkdir(parents=True)
-    (flows / "checks.yml").write_text("# fixture\n", encoding="utf-8")
+    _write_lf(flows / "checks.yml", "# fixture\n")
     assets = root / "assets"
     assets.mkdir()
     (assets / "banner.png").write_bytes(_png("b", 4096, 1024))
@@ -122,25 +131,25 @@ class TestGateMechanism(unittest.TestCase):
 
     def test_pack_hash_and_schema(self):
         root = self._fresh()
-        (root / "knowledge" / "hetzner" / "vault" / "index.md").write_text(
-            "# tampered\n", encoding="utf-8")
+        _write_lf(root / "knowledge" / "hetzner" / "vault" / "index.md", "# tampered\n")
         code, payload = run_gate(root)
         self.assertEqual(code, 1)
         self.assertIn("PACK_HASH_MISMATCH", fail_codes(payload))
         root = self._fresh()
         manifest = root / "knowledge" / "hetzner" / "pack.json"
-        manifest.write_text('{"schema": "other"}', encoding="utf-8")
+        _write_lf(manifest, '{"schema": "other"}\n')
         code, payload = run_gate(root)
         self.assertIn("PACK_SCHEMA", fail_codes(payload))
 
     def test_fingerprints_hit(self):
         root = self._fresh()
-        (root / "docs" / "leak.md").write_text(
+        _write_lf(
+            root / "docs" / "leak.md",
             J("path ", "E:", BS, "sample-kit") + "\n"
             + J("mail sample.user", "@gmail.com") + "\n"
             + J("ip ", "10.9.", "9.9") + "\n"
             + J("tok ", "HCLOUD_TOKEN", "=", "sample-secret-1") + "\n",
-            encoding="utf-8")
+        )
         code, payload = run_gate(root)
         self.assertEqual(code, 1)
         codes = fail_codes(payload)
@@ -150,26 +159,28 @@ class TestGateMechanism(unittest.TestCase):
 
     def test_documentation_ranges_and_placeholders_pass(self):
         root = self._fresh()
-        (root / "docs" / "net.md").write_text(
+        _write_lf(
+            root / "docs" / "net.md",
             "example 203.0.113.7 and 169.254.169.254\n"
             + J("HCLOUD_TOKEN", "=", "<your", " token>") + "\n",
-            encoding="utf-8")
+        )
         code, payload = run_gate(root)
         self.assertEqual(code, 0, payload["findings"])
 
     def test_public_identity_exempt(self):
         root = self._fresh()
-        (root / "docs" / "pub.md").write_text(
+        _write_lf(
+            root / "docs" / "pub.md",
             "https://github.com/avalonreset/legends-hetzner\n"
-            "Copyright (c) Benjamin Samar\n", encoding="utf-8")
+            "Copyright (c) Benjamin Samar\n",
+        )
         code, payload = run_gate(root)
         self.assertEqual(code, 0, payload["findings"])
 
     def test_broken_link_and_bad_json(self):
         root = self._fresh()
-        (root / "docs" / "a.md").write_text("[x](nope.md)\n",
-                                            encoding="utf-8")
-        (root / "docs" / "bad.json").write_text("{oops", encoding="utf-8")
+        _write_lf(root / "docs" / "a.md", "[x](nope.md)\n")
+        _write_lf(root / "docs" / "bad.json", "{oops\n")
         code, payload = run_gate(root)
         codes = fail_codes(payload)
         self.assertIn("LINK_BROKEN", codes)
@@ -177,21 +188,45 @@ class TestGateMechanism(unittest.TestCase):
 
     def test_routes_json_version_skew_caught(self):
         root = self._fresh()
-        (root / "routes.json").write_text(
-            json.dumps({"schema": "legends.routes/v1", "version": "9.9.9", "routes": []}),
-            encoding="utf-8",
+        _write_lf(
+            root / "routes.json",
+            json.dumps({"schema": "legends.routes/v1", "version": "9.9.9", "routes": []}) + "\n",
         )
         code, payload = run_gate(root)
         self.assertEqual(code, 1)
         self.assertIn("VERSION_SKEW", fail_codes(payload))
 
+    def test_pack_and_citation_version_skew_caught(self):
+        root = self._fresh()
+        pack_path = root / "knowledge" / "hetzner" / "pack.json"
+        pack = json.loads(pack_path.read_text(encoding="utf-8"))
+        pack["version"] = "9.9.9"
+        _write_lf(pack_path, json.dumps(pack) + "\n")
+        code, payload = run_gate(root)
+        self.assertEqual(code, 1)
+        self.assertIn("VERSION_SKEW", fail_codes(payload))
+
+        root2 = self._fresh()
+        _write_lf(
+            root2 / "CITATION.cff",
+            'cff-version: 1.2.0\ntitle: "legends-hetzner"\nversion: "9.9.9"\n',
+        )
+        code2, payload2 = run_gate(root2)
+        self.assertEqual(code2, 1)
+        self.assertIn("VERSION_SKEW", fail_codes(payload2))
+
+    def test_crlf_line_ending_caught(self):
+        root = self._fresh()
+        (root / "docs" / "crlf.md").write_bytes(b"# title\r\nline\r\n")
+        code, payload = run_gate(root)
+        self.assertEqual(code, 1)
+        self.assertIn("CRLF_LINE_ENDING", fail_codes(payload))
+
     def test_private_fingerprints_file(self):
         root = self._fresh()
-        (root / "docs" / "n.md").write_text("SAMPLEHOUSE42\n",
-                                            encoding="utf-8")
+        _write_lf(root / "docs" / "n.md", "SAMPLEHOUSE42\n")
         pats = root / "pats.txt"
-        pats.write_text("SAMPLEHOUSE\\d+ :: sample site pattern\n",
-                        encoding="utf-8")
+        _write_lf(pats, "SAMPLEHOUSE\\d+ :: sample site pattern\n")
         code, payload = run_gate(root, "--fingerprints", str(pats))
         self.assertEqual(code, 1)
         self.assertIn("PRIV_SITE_MATCH", fail_codes(payload))

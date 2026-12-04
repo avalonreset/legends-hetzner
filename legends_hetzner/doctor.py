@@ -11,6 +11,7 @@ from .hcloud import (
     Auth,
     HCloudError,
     clamp_timeout,
+    redact_text,
     require_live_auth,
     run,
     run_json,
@@ -24,6 +25,10 @@ HCLOUD_RECOMMENDED_MIN = (1, 72, 0)
 HCLOUD_RECOMMENDED_MIN_STR = "1.72.0"
 HCLOUD_LATEST_VERIFIED = "1.72.1"
 
+_HCLOUD_VERSION_RE = re.compile(
+    r"(?i)\bhcloud(?:\.exe)?\s+(?:version\s+)?v?(\d+)\.(\d+)\.(\d+)"
+    r"(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?(?=$|[^0-9A-Za-z._])"
+)
 _SEMVER_RE = re.compile(
     r"(?:^|[^0-9A-Za-z._])v?(\d+)\.(\d+)\.(\d+)"
     r"(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?(?=$|[^0-9A-Za-z._])"
@@ -37,7 +42,7 @@ def parse_hcloud_version(version_text: str | None) -> tuple[int, int, int, str |
     first_line = version_text.strip().splitlines()[0] if version_text.strip() else ""
     if not first_line:
         return None
-    match = _SEMVER_RE.search(first_line)
+    match = _HCLOUD_VERSION_RE.search(first_line) or _SEMVER_RE.search(first_line)
     if not match:
         return None
     major, minor, patch = int(match.group(1)), int(match.group(2)), int(match.group(3))
@@ -83,14 +88,15 @@ def assess_hcloud_version(
 
     parsed = parse_hcloud_version(version_text)
     if parsed is None:
+        safe_version = redact_text(version_text)
         warning = {
             "code": "HCLOUD_VERSION_UNPARSED",
             "severity": "warning",
-            "detected": version_text,
+            "detected": safe_version,
             "minimum_secure": HCLOUD_SECURITY_FLOOR_STR,
             "recommended": HCLOUD_LATEST_VERIFIED,
             "message": (
-                f"Could not parse semantic version from hcloud output {version_text!r}; "
+                f"Could not parse semantic version from hcloud output {safe_version!r}; "
                 f"verify hcloud is at least v{HCLOUD_SECURITY_FLOOR_STR} "
                 f"({HCLOUD_SECURITY_ADVISORY}) and preferably v{HCLOUD_RECOMMENDED_MIN_STR}+ "
                 f"(latest verified v{HCLOUD_LATEST_VERIFIED})."
@@ -178,9 +184,10 @@ def offline(hcloud_bin: str = "hcloud", timeout: int | float | None = None) -> d
         try:
             out = run(["version"], Auth(context=None, token_present=False, source="none"),
                       timeout=bounded, hcloud_bin=hcloud_bin)
-            version = (out or "").strip().splitlines()[0][:200] if out.strip() else "ok"
+            first = (out or "").strip().splitlines()[0] if out.strip() else "ok"
+            version = redact_text(first)[:200]
         except HCloudError as exc:
-            errors.append({"code": exc.code, "message": str(exc)})
+            errors.append({"code": exc.code, "message": redact_text(str(exc))})
     version_check, warnings = assess_hcloud_version(version, hcloud_found=found is not None)
     return {
         "tool": TOOL,
@@ -210,7 +217,7 @@ def live(auth: Auth, hcloud_bin: str = "hcloud",
     try:
         require_live_auth(auth)
     except HCloudError as exc:
-        report.setdefault("errors", []).append({"code": exc.code, "message": str(exc)})
+        report.setdefault("errors", []).append({"code": exc.code, "message": redact_text(str(exc))})
         report["live_ok"] = False
         return report
     try:
@@ -226,9 +233,9 @@ def live(auth: Auth, hcloud_bin: str = "hcloud",
         report["live_ok"] = True
         report["probe"] = {"command": "location list", "count": len(data)}
     except HCloudError as exc:
-        entry: dict = {"code": exc.code, "message": str(exc)}
+        entry: dict = {"code": exc.code, "message": redact_text(str(exc))}
         if exc.stderr:
-            entry["detail"] = exc.stderr
+            entry["detail"] = redact_text(exc.stderr)
         report.setdefault("errors", []).append(entry)
         report["live_ok"] = False
     return report

@@ -21,7 +21,7 @@
   "provision_note": "Disposable live canary validated with the released 0.1.0 wheel: Windows/Python 3.11.7, hcloud 1.70.1, CX23/FSN1/Ubuntu 24.04; create/readback, key-based SSH, cloud-init and cleanup passed. Subsequent releases add read-only radar, rate-limit-safe server snipe, symlink/CFA refusal, hcloud security-floor doctor warnings, retired debian-11 image guards, and read-only images/snapshots/backups inventory without changing the single-invocation create execution path. Other live client/image/location combinations and application health remain unvalidated.",
   "scope_limits": [
     "Single CLI invocation per create; upstream hcloud HTTP retries (if any) are outside this wrapper and unaudited.",
-    "Custom endpoints unsupported: HCLOUD_ENDPOINT/HCLOUD_HOST/HCLOUD_DEBUG are stripped; upstream public defaults only.",
+    "Custom endpoints unsupported: HCLOUD_ENDPOINT, HETZNER_ENDPOINT, HCLOUD_HOST, HCLOUD_DEBUG, HCLOUD_DEBUG_FILE, HCLOUD_CONTEXT, HCLOUD_QUIET, HCLOUD_DEFAULT_SSH_KEYS, HCLOUD_NO_EXPERIMENTAL_WARNINGS, and HCLOUD_POLL_INTERVAL are stripped; upstream public defaults only.",
     "No datacenter support: location only (datacenters removed 2026-10-01; deprecated in hcloud 1.61.0).",
     "Read-only images, snapshots, and backups inventory is supported; mutating backup/snapshot creation/deletion, rebuilds, rescue, DNS, load balancers, firewalls, volumes, networks, and Hetzner Inference API operations stay on official surfaces.",
     "Live canary is bounded to the documented configuration; macOS/Linux live writes and application/restore health are not validated."
@@ -32,7 +32,7 @@
     "rule": "Explicit HCLOUD_TOKEN xor hcloud named context. Both set is AUTH_AMBIGUOUS. Neither is AUTH_MISSING for live commands.",
     "consistency": "Single auth selection per invocation; --context passed to every hcloud call when selected; HCLOUD_TOKEN removed from child env when context selected.",
     "planned_binding": "server plan records global --context as planned_context (or null for token mode); preflight/create fail with PLAN_CONTEXT_MISMATCH when active selection differs.",
-    "env_safety": "Child env strips HCLOUD_ENDPOINT, HCLOUD_HOST, HCLOUD_DEBUG. Token never in argv, never printed, never persisted. Only known token value and credential-labeled values redacted; SHA256 plan/user-data digests stay printable."
+    "env_safety": "Child env strips HCLOUD_ENDPOINT, HETZNER_ENDPOINT, HCLOUD_HOST, HCLOUD_DEBUG, HCLOUD_DEBUG_FILE, HCLOUD_CONTEXT, HCLOUD_QUIET, HCLOUD_DEFAULT_SSH_KEYS, HCLOUD_NO_EXPERIMENTAL_WARNINGS, HCLOUD_POLL_INTERVAL; pops HCLOUD_TOKEN outside token mode and HCLOUD_CONFIG outside context mode. Token never in argv, never printed, never persisted. Only known token value and credential-labeled values redacted; SHA256 plan/user-data digests stay printable."
   },
   "globals": [
     {"flag": "--context", "metavar": "NAME", "help": "Use hcloud named context for every call; bound into plans at plan time and enforced at preflight/create."},
@@ -60,19 +60,19 @@
     "images": {
       "usage": "images [--type all|system|app|snapshot|backup] [--arch any|x86|arm]",
       "auth": "live read-only, requires explicit auth",
-      "output": "JSON {tool, version, read_only:true, type, architecture, images:[...], count:n, summary:{by_type, total_image_size_gb, deprecated_count}} to stdout; malformed provider JSON is HCLOUD_BAD_JSON, never false empty",
+      "output": "JSON {tool, version, read_only:true, type, architecture, images:[...], count:n, summary:{by_type, total_image_size_gb, deprecated_count, deprecation_field_present}} to stdout; malformed provider JSON is HCLOUD_BAD_JSON, never false empty",
       "writes": "none"
     },
     "snapshots": {
       "usage": "snapshots [--arch any|x86|arm]",
       "auth": "live read-only, requires explicit auth",
-      "output": "JSON {tool, version, read_only:true, type:'snapshot', architecture, snapshots:[...], count:n, summary:{by_type, total_image_size_gb, deprecated_count}} to stdout; wraps read-only `hcloud image list --type snapshot -o json`",
+      "output": "JSON {tool, version, read_only:true, type:'snapshot', architecture, snapshots:[...], count:n, summary:{by_type, total_image_size_gb, deprecated_count, deprecation_field_present}} to stdout; wraps read-only `hcloud image list --type snapshot -o json`",
       "writes": "none"
     },
     "backups": {
       "usage": "backups [--arch any|x86|arm]",
       "auth": "live read-only, requires explicit auth",
-      "output": "JSON {tool, version, read_only:true, type:'backup', architecture, backups:[...], count:n, summary:{by_type, total_image_size_gb, deprecated_count}} to stdout; wraps read-only `hcloud image list --type backup -o json`",
+      "output": "JSON {tool, version, read_only:true, type:'backup', architecture, backups:[...], count:n, summary:{by_type, total_image_size_gb, deprecated_count, deprecation_field_present}} to stdout; wraps read-only `hcloud image list --type backup -o json`",
       "writes": "none"
     },
     "radar": {
@@ -84,7 +84,7 @@
         "Only confirmed available=true non-deprecated locations appear in available_matches and recommended_match; unknown availability never counts as open capacity.",
         "Includes Fractional CTO tier rankings (cx43 -> cx33 -> cx23 -> cx53 -> cax31 -> cax21 -> cax11 -> cax41) and rescale compatibility doctrine."
       ],
-      "output": "JSON {tool, version, checked_at, watch, filters, any_available, available_count, available_matches, recommended_match, matrix, cto_doctrine} to stdout; exit 0 on single sweep or when watch finds open stock, exit 3 when --watch completes with available_count=0",
+      "output": "JSON {tool, version, checked_at, watch, filters, any_available, available_count, available_matches, recommended_match, cto_strategy, matrix, cto_doctrine} to stdout; exit 0 on single sweep or when watch finds open stock, exit 3 when --watch completes with available_count=0",
       "writes": "none"
     },
     "server plan": {
@@ -143,7 +143,7 @@
       "usage": "resources",
       "auth": "offline (no auth needed)",
       "resolves": "Installed legends_hetzner/_data/ adjacent to the package first (ordinary pip wheels), else checkout root proven by module-specific markers (docs/CLI-CONTRACT.json, AGENTS marker, matching pyproject, or recipe+pack pair); bare docs//knowledge/ never counts.",
-      "output": "JSON {version, root, recipe, recipe_exists, routes, routes_exists, pack_dir, pack_exists, pack_files[], cloud_init_dir, skills_cto_legends, source} with absolute paths"
+      "output": "JSON {version, root, recipe, recipe_exists, routes, routes_exists, pack_dir, pack_exists, pack_files[], cloud_init_dir, cloud_init_exists, skills_cto_legends, skills_cto_legends_exists, source} with absolute paths"
     }
   },
   "exit_codes": {
@@ -162,7 +162,7 @@
     "user_data_digest": "sha256:<hex> of UTF-8 user-data bytes; verified on load and re-verified on private snapshot at create"
   },
   "receipt": {
-    "shape": "{tool, version, created_at, plan_hash, plan_name, status, dry_run, preflight, server, error, readback, auth_source, provision_support}",
+    "shape": "{tool, version, created_at, plan_hash, plan_name, user_data_sha256, status, dry_run, preflight, server, error, readback, auth_source, provision_support, snipe?}",
     "status_values": ["blocked", "dry_run", "created", "failed", "uncertain_exists", "uncertain_missing", "uncertain_unknown"],
     "redaction": "Known HCLOUD_TOKEN value, Authorization/Bearer credentials, JSON/quoted token|secret|api-key assignments, and sensitive-keyed dict values redacted; plan_hash and user-data digests stay printable; no user-data content; errors truncated to 2000 chars."
   },

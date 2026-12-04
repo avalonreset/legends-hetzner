@@ -38,16 +38,46 @@ MAX_TIMEOUT = 120
 ERROR_SNIPPET_MAX = 2000
 TOKEN_ENV = "HCLOUD_TOKEN"
 # Overrides stripped from the child env: custom endpoints could divert the
-# token; debug flags could log it. Upstream public defaults only.
-STRIPPED_CHILD_ENV = ("HCLOUD_ENDPOINT", "HCLOUD_HOST", "HCLOUD_DEBUG")
+# token; debug/quiet/context overrides could log secrets, blank JSON output,
+# or bypass single-source auth isolation. Upstream public defaults only.
+STRIPPED_CHILD_ENV = (
+    "HCLOUD_ENDPOINT",
+    "HETZNER_ENDPOINT",
+    "HCLOUD_HOST",
+    "HCLOUD_DEBUG",
+    "HCLOUD_DEBUG_FILE",
+    "HCLOUD_CONTEXT",
+    "HCLOUD_QUIET",
+    "HCLOUD_DEFAULT_SSH_KEYS",
+    "HCLOUD_NO_EXPERIMENTAL_WARNINGS",
+    "HCLOUD_POLL_INTERVAL",
+)
 
 # Redact only the known token value and credential-labeled values. Never a
 # bare hex digest: plan_hash and user_data_sha256 must stay printable.
-_AUTHORIZATION_RE = re.compile(r'(?i)(Authorization\s*:\s*(?:Bearer\s+)?)([^\s"\',}\]]+)')
-_BEARER_RE = re.compile(r'(?i)(\bBearer\s+)([^\s"\',}\]]+)')
-_JSON_DQ_RE = re.compile(r'(?i)("[^"]*(?:token|secret|api[_-]?key)[^"]*"\s*:\s*")([^"]*)"')
-_JSON_SQ_RE = re.compile(r"(?i)('[^']*(?:token|secret|api[_-]?key)[^']*'\s*:\s*')([^']*)'")
-_KV_RE = re.compile(r'(?i)([\w.\-]*?(?:token|api[_-]?key|secret)[\w.\-]*\s*[:=]\s*["\']?)([^"\'\s,}\]]+)')
+_AUTHORIZATION_RE = re.compile(
+    r'(?i)(Authorization\s*:\s*(?:[A-Za-z0-9._-]+\s+(?=[^\s"\',}\]]+))?)'
+    r'(\[REDACTED\]|[^\s"\',}\]]+)'
+)
+_BEARER_RE = re.compile(r'(?i)(\bBearer\s+)(\[REDACTED\]|[^\s"\',}\]]+)')
+_JSON_DQ_RE = re.compile(
+    r'(?i)("[^"\\]*(?:\\.[^"\\]*)*(?:token|secret|api[_-]?key|authorization)'
+    r'[^"\\]*(?:\\.[^"\\]*)*"\s*:\s*")((?:\\.|[^"\\])*)"'
+)
+_JSON_SQ_RE = re.compile(
+    r"(?i)('[^'\\]*(?:\\.[^'\\]*)*(?:token|secret|api[_-]?key|authorization)"
+    r"[^'\\]*(?:\\.[^'\\]*)*'\s*:\s*')((?:\\.|[^'\\])*)'"
+)
+_KV_DQ_RE = re.compile(
+    r'(?i)([\w.\-]*?(?:token|api[_-]?key|secret)[\w.\-]*\s*[:=]\s*")((?:\\.|[^"\\])*)"'
+)
+_KV_SQ_RE = re.compile(
+    r"(?i)([\w.\-]*?(?:token|api[_-]?key|secret)[\w.\-]*\s*[:=]\s*')((?:\\.|[^'\\])*)'"
+)
+_KV_RE = re.compile(
+    r'(?i)([\w.\-]*?(?:token|api[_-]?key|secret)[\w.\-]*\s*[:=]\s*["\']?)'
+    r'(\[REDACTED\]|[^"\'\s,}\]]+)'
+)
 _SENSITIVE_KEY_RE = re.compile(r"(?i)(token|secret|api[_-]?key|bearer|authorization)")
 
 
@@ -88,6 +118,12 @@ def _to_str(value) -> str:
         return "<undecodable>"
 
 
+def _redact_match(match: re.Match[str]) -> str:
+    if match.group(2) == "[REDACTED]":
+        return match.group(0)
+    return f"{match.group(1)}[REDACTED]"
+
+
 def redact_text(text: str) -> str:
     """Redact the known token and credential-labeled values only."""
     if not text:
@@ -99,11 +135,13 @@ def redact_text(text: str) -> str:
     for ctx_token in tuple(_KNOWN_CONTEXT_TOKENS):
         if ctx_token:
             out = out.replace(ctx_token, "[REDACTED]")
-    out = _AUTHORIZATION_RE.sub(r"\1[REDACTED]", out)
-    out = _BEARER_RE.sub(r"\1[REDACTED]", out)
-    out = _JSON_DQ_RE.sub(r"\1[REDACTED]", out)
-    out = _JSON_SQ_RE.sub(r"\1[REDACTED]", out)
-    return _KV_RE.sub(r"\1[REDACTED]", out)
+    out = _AUTHORIZATION_RE.sub(_redact_match, out)
+    out = _BEARER_RE.sub(_redact_match, out)
+    out = _JSON_DQ_RE.sub(r'\1[REDACTED]"', out)
+    out = _JSON_SQ_RE.sub(r"\1[REDACTED]'", out)
+    out = _KV_DQ_RE.sub(r'\1[REDACTED]"', out)
+    out = _KV_SQ_RE.sub(r"\1[REDACTED]'", out)
+    return _KV_RE.sub(_redact_match, out)
 
 
 def _redact_all(obj):
@@ -208,9 +246,12 @@ def which_hcloud(hcloud_bin: str = "hcloud") -> str | None:
 
 def _child_env(auth: Auth) -> dict[str, str]:
     env = dict(os.environ)
-    # Enforce selected-context consistency: env token must not override --context.
-    if auth.context:
+    # Enforce single-source auth isolation: only pass HCLOUD_TOKEN in token
+    # mode, and only allow HCLOUD_CONFIG in named --context mode.
+    if auth.source != "token":
         env.pop(TOKEN_ENV, None)
+    if auth.source != "context":
+        env.pop("HCLOUD_CONFIG", None)
     for key in STRIPPED_CHILD_ENV:
         env.pop(key, None)
     return env
@@ -398,6 +439,7 @@ def enrich_server_types_via_rest(
         OSError,
         ValueError,
         json.JSONDecodeError,
+        RecursionError,
     ):
         return items, False
 
@@ -595,6 +637,7 @@ def enrich_images_via_rest(
         OSError,
         ValueError,
         json.JSONDecodeError,
+        RecursionError,
     ):
         return items, False
 
@@ -625,11 +668,12 @@ def run_json(base_args: list[str], auth: Auth, timeout: int | float | None = Non
     out = run(base_args, auth, timeout=timeout, hcloud_bin=hcloud_bin)
     try:
         parsed = json.loads(out) if out.strip() else None
-    except json.JSONDecodeError as exc:
+    except (json.JSONDecodeError, RecursionError) as exc:
         snippet = _truncate(redact_text(out.strip()))
+        reason = exc.msg if isinstance(exc, json.JSONDecodeError) else "maximum nesting depth exceeded"
         raise HCloudError(
             "HCLOUD_BAD_JSON",
-            f"hcloud returned invalid JSON: {exc.msg}.",
+            f"hcloud returned invalid JSON: {reason}.",
             stderr=snippet or None,
         ) from None
     if (

@@ -49,8 +49,8 @@ jobs:
           import hashlib, json
           from importlib.resources import files
           info = json.load(open("resources.json"))
-          for key in ("recipe_exists", "pack_exists", "cloud_init_exists",
-                      "skills_cto_legends_exists"):
+          for key in ("recipe_exists", "routes_exists", "pack_exists",
+                      "cloud_init_exists", "skills_cto_legends_exists"):
               assert info.get(key) is True, key
           assert info["source"] == "package_data", info["source"]
           base = files("legends_hetzner._data") / "knowledge" / "hetzner"

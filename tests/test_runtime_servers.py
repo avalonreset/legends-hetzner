@@ -5,11 +5,15 @@ No live hcloud calls; runner_json/runner are fakes. Covers tamper/stale,
 context binding, drift, location/arch/deprecation, receipt safety.
 """
 
+import errno
 import json
 import os
+import stat
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from legends_hetzner import hcloud as H
@@ -599,6 +603,258 @@ class FreezeRegressionTest(unittest.TestCase):
             with self.assertRaises(S.PlanError) as ctx2:
                 S.load_plan(str(big_path))
             self.assertEqual(ctx2.exception.code, "PLAN_INVALID")
+
+
+class CarbonPass1HardeningTest(unittest.TestCase):
+    """Regression tests for F-01, F-04 (servers.py), and F-07."""
+
+    def test_symlink_chain_top_down_reparse_tags_and_fail_closed_errors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sub = root / "sub"
+            sub.mkdir()
+            target = sub / "plan.json"
+
+            # 1. Verify top-down inspection order (ancestors before leaf)
+            visited: list[Path] = []
+            real_lstat = os.lstat
+
+            def spy_lstat(p):
+                visited.append(Path(p))
+                return real_lstat(p)
+
+            with patch.object(S.os, "lstat", side_effect=spy_lstat):
+                S.check_no_symlink_chain(target, S.PlanError, "PLAN_INVALID", "symlink")
+            self.assertGreaterEqual(visited.index(target), visited.index(sub))
+            self.assertGreaterEqual(visited.index(sub), visited.index(root))
+
+            # 2. Reparse tag 0xA0000003 (junction) and 0xA000000C (symlink) rejected;
+            #    OneDrive cloud tag 0x9000001A allowed.
+            def fake_stat_with_tag(tag: int):
+                def _lstat(p):
+                    if Path(p) == sub:
+                        return SimpleNamespace(st_mode=stat.S_IFDIR | 0o755, st_reparse_tag=tag)
+                    return real_lstat(p)
+                return _lstat
+
+            for bad_tag in (0xA0000003, 0xA000000C):
+                with self.subTest(tag=hex(bad_tag)):
+                    with patch.object(S.os, "lstat", side_effect=fake_stat_with_tag(bad_tag)):
+                        with self.assertRaises(S.PlanError) as ctx:
+                            S.check_no_symlink_chain(target, S.PlanError, "PLAN_INVALID", "reparse")
+                    self.assertEqual(ctx.exception.code, "PLAN_INVALID")
+
+            # OneDrive cloud placeholder tag (non-name-surrogate) must be allowed
+            with patch.object(S.os, "lstat", side_effect=fake_stat_with_tag(0x9000001A)), \
+                    patch.object(Path, "is_symlink", return_value=False):
+                S.check_no_symlink_chain(target, S.PlanError, "PLAN_INVALID", "reparse")
+
+            # 3. ELOOP and PermissionError must fail closed
+            for err_exc in (
+                OSError(errno.ELOOP, "Too many symbolic links"),
+                PermissionError(errno.EACCES, "Permission denied"),
+            ):
+                with self.subTest(exc=type(err_exc).__name__):
+                    def fail_lstat(p, exc=err_exc):
+                        if Path(p) == sub:
+                            raise exc
+                        return real_lstat(p)
+
+                    with patch.object(S.os, "lstat", side_effect=fail_lstat):
+                        with self.assertRaises(S.PlanError) as ctx:
+                            S.check_no_symlink_chain(target, S.PlanError, "PLAN_INVALID", "blocked")
+                    self.assertEqual(ctx.exception.code, "PLAN_INVALID")
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows NTFS junction regression test")
+    def test_windows_ntfs_junction_refused_across_all_paths(self):
+        import _winapi
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            real_dir = root / "real_target"
+            real_dir.mkdir()
+            safe_dir = root / "safe_dir"
+            safe_dir.mkdir()
+            junc_dir = root / "junction_dir"
+            _winapi.CreateJunction(str(real_dir), str(junc_dir))
+            try:
+                # Prepare real plan & user-data inside real_dir
+                real_ud = real_dir / "ud.yaml"
+                real_ud.write_text("#cloud-config\npackages: []\n", encoding="utf-8")
+                plan = S.create_plan("web-1", "cx23", "fsn1", "ubuntu-24.04", ["key-a"])
+                real_plan = real_dir / "existing.json"
+                S.write_plan_file(plan, str(real_plan))
+
+                # --out via junction refused
+                with self.assertRaises(S.PlanError) as ctx:
+                    S.write_plan_file(plan, str(junc_dir / "plan.json"))
+                self.assertEqual(ctx.exception.code, "PLAN_INVALID")
+                self.assertFalse((real_dir / "plan.json").exists())
+
+                # --plan via junction refused
+                with self.assertRaises(S.PlanError) as ctx:
+                    S.load_plan(str(junc_dir / "existing.json"))
+                self.assertEqual(ctx.exception.code, "PLAN_INVALID")
+
+                # --user-data via junction refused
+                with self.assertRaises(S.PlanError) as ctx:
+                    S.create_plan(
+                        "web-1", "cx23", "fsn1", "ubuntu-24.04", ["key-a"],
+                        user_data_path=str(junc_dir / "ud.yaml"),
+                    )
+                self.assertEqual(ctx.exception.code, "USERDATA_INVALID")
+
+                # --receipt via junction refused (validate + write)
+                with self.assertRaises(S.CreateError) as ctx:
+                    S.validate_receipt_path(str(junc_dir / "receipt.json"))
+                self.assertEqual(ctx.exception.code, "RECEIPT_PATH_INVALID")
+                with self.assertRaises(S.CreateError) as ctx:
+                    S._write_receipt_file({"ok": True}, str(junc_dir / "receipt.json"))
+                self.assertEqual(ctx.exception.code, "RECEIPT_PATH_INVALID")
+
+                # Unnormalized '..' traversing through a junction before collapse refused
+                dotdot_through_junc = junc_dir / ".." / "safe_dir" / "plan.json"
+                with self.assertRaises(S.PlanError) as ctx:
+                    S.write_plan_file(plan, str(dotdot_through_junc))
+                self.assertEqual(ctx.exception.code, "PLAN_INVALID")
+
+                # Unnormalized '..' collapsing into a junction refused
+                dotdot_into_junc = safe_dir / ".." / "junction_dir" / "plan.json"
+                with self.assertRaises(S.PlanError) as ctx:
+                    S.write_plan_file(plan, str(dotdot_into_junc))
+                self.assertEqual(ctx.exception.code, "PLAN_INVALID")
+            finally:
+                try:
+                    os.rmdir(str(junc_dir))
+                except OSError:
+                    pass
+
+    def test_validate_receipt_path_random_o_excl_probe_and_no_unowned_unlink(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # Pre-plant old predictable filename: must remain untouched
+            predictable = root / f".lh-receipt-probe-{os.getpid()}"
+            predictable.write_text("keep-me", encoding="utf-8")
+
+            seen_calls: list[tuple[str, int]] = []
+            real_open = os.open
+
+            def spy_open(path_str, flags, mode=0o777):
+                seen_calls.append((path_str, flags))
+                return real_open(path_str, flags, mode)
+
+            with patch.object(S.os, "open", side_effect=spy_open):
+                S.validate_receipt_path(str(root / "receipt.json"))
+            self.assertEqual(predictable.read_text(encoding="utf-8"), "keep-me")
+            self.assertEqual(len(seen_calls), 1)
+            probe_name = Path(seen_calls[0][0]).name
+            probe_flags = seen_calls[0][1]
+            self.assertTrue(probe_name.startswith(f".lh-receipt-probe-{os.getpid()}-"))
+            self.assertEqual(len(probe_name.rsplit("-", 1)[1]), 16)
+            self.assertTrue(probe_flags & os.O_EXCL)
+            self.assertTrue(probe_flags & os.O_CREAT)
+            if hasattr(os, "O_NOFOLLOW"):
+                self.assertTrue(probe_flags & os.O_NOFOLLOW)
+
+            # If os.open fails with FileExistsError (collision), pre-existing file must NOT be unlinked
+            fixed_hex = b"\xab" * 8
+            existing_probe = root / f".lh-receipt-probe-{os.getpid()}-{fixed_hex.hex()}"
+            existing_probe.write_text("do-not-delete", encoding="utf-8")
+            with patch.object(S.os, "urandom", return_value=fixed_hex):
+                with self.assertRaises(S.CreateError) as ctx:
+                    S.validate_receipt_path(str(root / "receipt2.json"))
+            self.assertEqual(ctx.exception.code, "RECEIPT_PATH_INVALID")
+            self.assertTrue(existing_probe.exists())
+            self.assertEqual(existing_probe.read_text(encoding="utf-8"), "do-not-delete")
+
+    def test_load_plan_and_post_create_handle_deep_recursion_json(self):
+        deep_json = ""
+        for depth in (2000, 5000, 10000):
+            candidate = ("[" * depth) + ("]" * depth)
+            try:
+                json.loads(candidate)
+            except RecursionError:
+                deep_json = candidate
+                break
+        self.assertTrue(deep_json, "Could not trigger RecursionError in json.loads")
+        with tempfile.TemporaryDirectory() as tmp:
+            bad_plan = Path(tmp) / "deep.json"
+            bad_plan.write_text(deep_json, encoding="utf-8")
+            with self.assertRaises(S.PlanError) as ctx:
+                S.load_plan(str(bad_plan))
+            self.assertEqual(ctx.exception.code, "PLAN_INVALID")
+
+            # Post-create deeply nested stdout must still run readback & write receipt
+            obj = S.create_plan("web-1", "cx22", "fsn1", "ubuntu-24.04", ["key-a"])
+            plan_file = str(Path(tmp) / "plan.json")
+            S.write_plan_file(obj, plan_file)
+            receipt_file = str(Path(tmp) / "receipt.json")
+            mapping = _good_mapping()
+
+            def describe_exists(argv, auth, timeout=None, hcloud_bin="hcloud"):
+                if argv[:2] == ["server", "describe"]:
+                    return {"id": 55, "name": "web-1"}
+                return _fake_runner(mapping)(argv, auth, timeout, hcloud_bin)
+
+            with self.assertRaises(S.UncertainError) as ctx2:
+                S.create_from_plan(
+                    plan_file, obj["plan_hash"], True, False, receipt_file, 24,
+                    _auth_token(), runner_json=describe_exists,
+                    runner=lambda argv, auth, timeout=None, hcloud_bin="hcloud": deep_json,
+                )
+            self.assertEqual(ctx2.exception.code, "UNCERTAIN_EXISTS")
+            saved = json.loads(Path(receipt_file).read_text(encoding="utf-8"))
+            self.assertEqual(saved["status"], "uncertain_exists")
+            self.assertIn("invalid JSON", saved["error"])
+            self.assertTrue(saved["readback"]["found"])
+
+    def test_load_plan_validates_user_data_and_onedrive_commercial_cfa(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1. Invalid header in plan user_data (even with valid digest + plan_hash)
+            obj = S.create_plan("web-1", "cx22", "fsn1", "ubuntu-24.04", ["key-a"])
+            bad_ud = "plain text without cloud-config or shebang\n"
+            obj["plan"]["user_data"] = bad_ud
+            obj["plan"]["user_data_sha256"] = S.PLAN_HASH_PREFIX + S._sha_hex(bad_ud.encode("utf-8"))
+            obj["plan_hash"] = S.plan_hash_of(obj["plan"])
+            p1 = Path(tmp) / "bad_ud.json"
+            S.write_plan_file(obj, str(p1))
+            with self.assertRaises(S.PlanError) as ctx1:
+                S.load_plan(str(p1), obj["plan_hash"], 24)
+            self.assertEqual(ctx1.exception.code, "USERDATA_INVALID")
+
+            # 2. Oversized user_data in plan (> 32768 bytes)
+            obj2 = S.create_plan("web-1", "cx22", "fsn1", "ubuntu-24.04", ["key-a"])
+            big_ud = "#cloud-config\n" + ("a" * S.MAX_USERDATA_BYTES)
+            obj2["plan"]["user_data"] = big_ud
+            obj2["plan"]["user_data_sha256"] = S.PLAN_HASH_PREFIX + S._sha_hex(big_ud.encode("utf-8"))
+            obj2["plan_hash"] = S.plan_hash_of(obj2["plan"])
+            p2 = Path(tmp) / "big_ud.json"
+            S.write_plan_file(obj2, str(p2))
+            with self.assertRaises(S.PlanError) as ctx2:
+                S.load_plan(str(p2), obj2["plan_hash"], 24)
+            self.assertEqual(ctx2.exception.code, "USERDATA_INVALID")
+
+            # 3. Non-null digest when user_data is None
+            obj3 = S.create_plan("web-1", "cx22", "fsn1", "ubuntu-24.04", ["key-a"])
+            obj3["plan"]["user_data"] = None
+            obj3["plan"]["user_data_sha256"] = "sha256:" + ("0" * 64)
+            obj3["plan_hash"] = S.plan_hash_of(obj3["plan"])
+            p3 = Path(tmp) / "dangling_digest.json"
+            S.write_plan_file(obj3, str(p3))
+            with self.assertRaises(S.PlanError) as ctx3:
+                S.load_plan(str(p3), obj3["plan_hash"], 24)
+            self.assertEqual(ctx3.exception.code, "PLAN_TAMPERED")
+
+            # 4. OneDriveCommercial ("OneDrive - Contoso Corp") blocked outside Documents/Desktop
+            od_org = Path(tmp) / "OneDrive - Contoso Corp"
+            od_sub = od_org / "Ops" / "Plans"
+            od_sub.mkdir(parents=True)
+            target = od_sub / "plan.json"
+            with patch.object(S.sys, "platform", "win32"), \
+                    patch.dict(S.os.environ, {"OneDriveCommercial": str(od_org)}, clear=False):
+                with self.assertRaises(S.PlanError) as ctx4:
+                    S.check_not_cfa_protected(target, S.PlanError, "PLAN_INVALID")
+                self.assertEqual(ctx4.exception.code, "PLAN_INVALID")
 
 
 if __name__ == "__main__":
