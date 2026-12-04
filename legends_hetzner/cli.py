@@ -61,6 +61,17 @@ def _fail(code: str, message: str, detail: str | None = None) -> int:
     return _code_to_exit(code)
 
 
+def _fail_preflight(exc: servers_mod.PreflightBlocked) -> int:
+    sys.stderr.write(f"error [PREFLIGHT_BLOCKED] {exc}\n")
+    failed = [c for c in exc.checks if isinstance(c, dict) and not c.get("ok")]
+    passed = [c for c in exc.checks if isinstance(c, dict) and c.get("ok")]
+    for check in failed:
+        sys.stderr.write(f" - [FAIL] {check.get('check')}: {check.get('detail')}\n")
+    for check in passed:
+        sys.stderr.write(f" - [PASS] {check.get('check')}: {check.get('detail')}\n")
+    return EXIT_PREFLIGHT
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="legends-hetzner",
                                      description="Portable hcloud wrapper (stdlib only).")
@@ -384,10 +395,7 @@ def main(argv: list[str] | None = None) -> int:
                 _print_json(receipt)
                 return 0
             except servers_mod.PreflightBlocked as exc:
-                sys.stderr.write(f"error [PREFLIGHT_BLOCKED] {exc}\n")
-                for check in exc.checks:
-                    sys.stderr.write(f" - {check['check']}: {check['detail']}\n")
-                return EXIT_PREFLIGHT
+                return _fail_preflight(exc)
             except servers_mod.UncertainError as exc:
                 return _fail(exc.code, str(exc))
             except servers_mod.CreateError as exc:
@@ -418,10 +426,7 @@ def main(argv: list[str] | None = None) -> int:
                 _print_json(receipt)
                 return 0
             except servers_mod.PreflightBlocked as exc:
-                sys.stderr.write(f"error [PREFLIGHT_BLOCKED] {exc}\n")
-                for check in exc.checks:
-                    sys.stderr.write(f" - {check['check']}: {check['detail']}\n")
-                return EXIT_PREFLIGHT
+                return _fail_preflight(exc)
             except servers_mod.UncertainError as exc:
                 return _fail(exc.code, str(exc))
             except servers_mod.CreateError as exc:

@@ -16,6 +16,7 @@ No live network or cloud calls; all subprocess and runner layers are mocked.
 from __future__ import annotations
 
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -183,31 +184,40 @@ class TestDebian11AndImageLifecycleGuard(unittest.TestCase):
                     self.assertFalse(out_file.exists())
 
     def test_server_plan_warns_on_deprecated_fedora_43_and_keeps_canonical_hash(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            out_file = Path(tmp) / "plan.json"
-            out = io.StringIO()
-            err = io.StringIO()
-            with redirect_stdout(out), redirect_stderr(err):
-                rc = cli.main([
-                    "server", "plan",
-                    "--name", "fed-1",
-                    "--type", "cx43",
-                    "--location", "fsn1",
-                    "--image", "fedora-43",
-                    "--ssh-key", "key-a",
-                    "--out", str(out_file),
-                ])
-            self.assertEqual(rc, 0)
-            res = json.loads(out.getvalue())
-            self.assertTrue(res["ok"])
-            self.assertEqual(len(res["warnings"]), 1)
-            self.assertEqual(res["warnings"][0]["code"], "IMAGE_DEPRECATED")
-            self.assertIn("2027-02-12", res["warnings"][0]["reason"])
-            self.assertIn("IMAGE_DEPRECATED", err.getvalue())
-            saved = json.loads(out_file.read_text(encoding="utf-8"))
-            canon = json.dumps(saved["plan"], sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-            expected_hash = "sha256:" + hashlib.sha256(canon.encode("utf-8")).hexdigest()
-            self.assertEqual(saved["plan_hash"], expected_hash)
+        for img_arg, server_type in (
+            ("fedora-43", "cx43"),
+            ("FEDORA-43", "cx43"),
+            ("342035601", "cx43"),
+            ("342035605", "cax11"),
+        ):
+            with self.subTest(image=img_arg):
+                with tempfile.TemporaryDirectory() as tmp:
+                    out_file = Path(tmp) / "plan.json"
+                    out = io.StringIO()
+                    err = io.StringIO()
+                    with redirect_stdout(out), redirect_stderr(err):
+                        rc = cli.main([
+                            "server", "plan",
+                            "--name", "fed-1",
+                            "--type", server_type,
+                            "--location", "fsn1",
+                            "--image", img_arg,
+                            "--ssh-key", "key-a",
+                            "--out", str(out_file),
+                        ])
+                    self.assertEqual(rc, 0)
+                    res = json.loads(out.getvalue())
+                    self.assertTrue(res["ok"])
+                    self.assertEqual(len(res["warnings"]), 1)
+                    self.assertEqual(res["warnings"][0]["code"], "IMAGE_DEPRECATED")
+                    self.assertEqual(res["warnings"][0]["unavailable_after"], "2027-02-09")
+                    self.assertIn("2027-02-09", res["warnings"][0]["reason"])
+                    self.assertNotIn("2027-02-12", res["warnings"][0]["reason"])
+                    self.assertIn("IMAGE_DEPRECATED", err.getvalue())
+                    saved = json.loads(out_file.read_text(encoding="utf-8"))
+                    canon = json.dumps(saved["plan"], sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+                    expected_hash = "sha256:" + hashlib.sha256(canon.encode("utf-8")).hexdigest()
+                    self.assertEqual(saved["plan_hash"], expected_hash)
 
     def test_preflight_create_and_snipe_block_existing_debian_11_plan(self):
         # Craft a legacy/synthetic plan containing debian-11 and test against a
@@ -269,39 +279,45 @@ class TestDebian11AndImageLifecycleGuard(unittest.TestCase):
                     self.assertEqual(writes, [])
 
     def test_preflight_post_nov2_deprecation_dict_without_boolean(self):
-        payload = servers.create_plan("web-1", "cx43", "fsn1", "fedora-43", ["key-a"])["plan"]
+        for img_name, img_id, expect_warning in (
+            ("fedora-43", 342035601, True),
+            ("legacy-os-1", 999001, False),
+        ):
+            with self.subTest(image=img_name):
+                payload = servers.create_plan("web-1", "cx43", "fsn1", img_name, ["key-a"])["plan"]
 
-        def fake_json(argv, auth, timeout=None, hcloud_bin="hcloud"):
-            key = " ".join(argv[:2])
-            if key == "server list":
-                return []
-            if key == "server-type list":
-                return [{
-                    "id": 103, "name": "cx43", "architecture": "x86",
-                    "locations": [{"location": "fsn1", "available": True, "deprecation": None}],
-                }]
-            if key == "location list":
-                return [{"id": 1, "name": "fsn1"}]
-            if key == "image list":
-                # Post-2026-11-02 shape: no legacy "deprecated" boolean key at all.
-                return [{
-                    "id": 999,
-                    "name": "fedora-43",
-                    "architecture": "x86",
-                    "deprecation": {
-                        "announced": "2026-11-12T00:00:00+00:00",
-                        "unavailable_after": "2027-02-12T00:00:00+00:00",
-                    },
-                }]
-            if key == "ssh-key list":
-                return [{"id": 1, "name": "key-a"}]
-            raise AssertionError(f"unexpected {argv}")
+                def fake_json(argv, auth, timeout=None, hcloud_bin="hcloud"):
+                    key = " ".join(argv[:2])
+                    if key == "server list":
+                        return []
+                    if key == "server-type list":
+                        return [{
+                            "id": 103, "name": "cx43", "architecture": "x86",
+                            "locations": [{"location": "fsn1", "available": True, "deprecation": None}],
+                        }]
+                    if key == "location list":
+                        return [{"id": 1, "name": "fsn1"}]
+                    if key == "image list":
+                        # Post-2026-11-02 shape: no legacy "deprecated" boolean key at all.
+                        return [{
+                            "id": img_id,
+                            "name": img_name,
+                            "architecture": "x86",
+                            "deprecation": {
+                                "announced": "2026-11-12T00:00:00Z",
+                                "unavailable_after": "2027-02-09T00:00:00Z",
+                            },
+                        }]
+                    if key == "ssh-key list":
+                        return [{"id": 1, "name": "key-a"}]
+                    raise AssertionError(f"unexpected {argv}")
 
-        flight = servers.preflight(payload, _auth_token(), runner_json=fake_json)
-        self.assertFalse(flight["passed"])
-        by_name = {c["check"]: c for c in flight["checks"]}
-        self.assertFalse(by_name["image_not_deprecated"]["ok"])
-        self.assertTrue(any(w["code"] == "IMAGE_DEPRECATED" for w in flight["warnings"]))
+                flight = servers.preflight(payload, _auth_token(), runner_json=fake_json)
+                self.assertFalse(flight["passed"])
+                by_name = {c["check"]: c for c in flight["checks"]}
+                self.assertFalse(by_name["image_not_deprecated"]["ok"])
+                if expect_warning:
+                    self.assertTrue(any(w["code"] == "IMAGE_DEPRECATED" for w in flight["warnings"]))
 
 
 class TestReadOnlyImagesSnapshotsBackups(unittest.TestCase):
@@ -439,6 +455,418 @@ class TestReadOnlyImagesSnapshotsBackups(unittest.TestCase):
                 rc_bad = cli.main(["snapshots"])
         self.assertEqual(rc_bad, cli.EXIT_GENERAL)
         self.assertIn("HCLOUD_BAD_JSON", err.getvalue())
+
+
+class TestHcloud161ImageEnrichmentAndPreflightRegression(unittest.TestCase):
+    """Hermetic regressions simulating hcloud 1.61.0 (no image.deprecation key)."""
+
+    @staticmethod
+    def _fake_rest_resp(payload: dict):
+        body = json.dumps(payload).encode("utf-8")
+
+        class _Resp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, n=-1):
+                return body if n < 0 else body[:n]
+
+        return _Resp()
+
+    @staticmethod
+    def _fake_opener_obj(fn):
+        class _Opener:
+            def open(self, req, timeout=None):
+                return fn(req, timeout=timeout)
+
+        return _Opener()
+
+    def test_enrich_images_via_rest_paginates_filters_and_merges_by_id(self):
+        # Exact hcloud 1.61.0 shape: legacy "deprecated": null and NO "deprecation" key.
+        cli_items = [
+            {"id": 342035601, "name": "fedora-43", "type": "system", "architecture": "x86", "deprecated": None},
+            {"id": 463322880, "name": "fedora-45", "type": "system", "architecture": "x86", "deprecated": None},
+        ]
+        seen_urls: list[str] = []
+        seen_auth: list[str] = []
+
+        def fake_open(req, timeout=10):
+            seen_urls.append(req.full_url)
+            seen_auth.append(req.get_header("Authorization") or "")
+            if "page=1" in req.full_url:
+                return self._fake_rest_resp({
+                    "images": [
+                        {"id": 463322880, "name": "fedora-45", "deprecation": None},
+                    ],
+                    "meta": {"pagination": {"page": 1, "next_page": 2}},
+                })
+            if "page=2" in req.full_url:
+                return self._fake_rest_resp({
+                    "images": [
+                        {
+                            "id": 342035601,
+                            "name": "fedora-43",
+                            "deprecation": {
+                                "announced": "2026-11-12T00:00:00Z",
+                                "unavailable_after": "2027-02-09T00:00:00Z",
+                            },
+                        },
+                    ],
+                    "meta": {"pagination": {"page": 2, "next_page": None}},
+                })
+            raise AssertionError(f"unexpected url {req.full_url}")
+
+        secret = "tok-img-enrich-556677"
+        with patch.dict(os.environ, {"HCLOUD_TOKEN": secret}, clear=False):
+            enriched, did_enrich = hcloud.enrich_images_via_rest(
+                cli_items,
+                _auth_token(),
+                timeout=10,
+                opener=fake_open,
+                image_type="system",
+                architecture="x86",
+            )
+        self.assertTrue(did_enrich)
+        self.assertEqual(
+            seen_urls,
+            [
+                "https://api.hetzner.cloud/v1/images?include_deprecated=true&type=system&architecture=x86&per_page=50&page=1",
+                "https://api.hetzner.cloud/v1/images?include_deprecated=true&type=system&architecture=x86&per_page=50&page=2",
+            ],
+        )
+        self.assertEqual(seen_auth, [f"Bearer {secret}", f"Bearer {secret}"])
+        fed43 = next(i for i in enriched if i["id"] == 342035601)
+        fed45 = next(i for i in enriched if i["id"] == 463322880)
+        self.assertEqual(fed43["deprecation"]["unavailable_after"], "2027-02-09T00:00:00Z")
+        self.assertIn("deprecation", fed45)
+        self.assertIsNone(fed45["deprecation"])
+
+        # Already enriched (or hcloud >= 1.72) must skip REST completely.
+        with patch.dict(os.environ, {"HCLOUD_TOKEN": secret}, clear=False):
+            _, did_again = hcloud.enrich_images_via_rest(
+                enriched,
+                _auth_token(),
+                timeout=10,
+                opener=lambda req, timeout=10: (_ for _ in ()).throw(AssertionError("should not call REST")),
+            )
+        self.assertFalse(did_again)
+
+    def test_enrich_images_via_rest_disabled_in_context_mode_and_fails_open(self):
+        cli_items = [
+            {"id": 342035601, "name": "fedora-43", "type": "system", "architecture": "x86", "deprecated": None},
+        ]
+        # Context mode must never call REST or scrape cli.toml (EDR rule).
+        ctx_auth = hcloud.Auth(context="prod", token_present=False, source="context")
+        _, did_ctx = hcloud.enrich_images_via_rest(
+            cli_items,
+            ctx_auth,
+            timeout=5,
+            opener=lambda req, timeout=5: (_ for _ in ()).throw(AssertionError("context must not call REST")),
+        )
+        self.assertFalse(did_ctx)
+        self.assertNotIn("deprecation", cli_items[0])
+
+        # Network disconnect fails open cleanly.
+        def broken_open(req, timeout=5):
+            raise http.client.RemoteDisconnected("closed")
+
+        with patch.dict(os.environ, {"HCLOUD_TOKEN": "tok-failopen-123"}, clear=False):
+            _, did_broken = hcloud.enrich_images_via_rest(
+                cli_items, _auth_token(), timeout=5, opener=broken_open
+            )
+        self.assertFalse(did_broken)
+
+        # Oversized REST payload fails open cleanly.
+        class OversizedResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, n=-1):
+                return b"x" * (hcloud._MAX_REST_BYTES + 1)
+
+        with patch.dict(os.environ, {"HCLOUD_TOKEN": "tok-oversize-123"}, clear=False):
+            _, did_big = hcloud.enrich_images_via_rest(
+                cli_items, _auth_token(), timeout=5, opener=lambda req, timeout=5: OversizedResp()
+            )
+        self.assertFalse(did_big)
+
+    def test_cli_images_snapshots_backups_enrich_hcloud_161_via_rest(self):
+        secret = "tok-cli-img161-9988"
+        rest_urls: list[str] = []
+
+        def fake_hcloud_run(base_args, auth, timeout=None, hcloud_bin="hcloud"):
+            if base_args[:2] != ["image", "list"]:
+                raise AssertionError(f"unexpected hcloud call: {base_args}")
+            if "snapshot" in base_args:
+                return json.dumps([
+                    {"id": 501, "type": "snapshot", "architecture": "x86", "image_size": 2.0, "deprecated": None},
+                ])
+            if "backup" in base_args:
+                return json.dumps([
+                    {"id": 701, "type": "backup", "architecture": "x86", "image_size": 5.5, "deprecated": None},
+                ])
+            return json.dumps([
+                {"id": 342035601, "name": "fedora-43", "type": "system", "architecture": "x86", "image_size": None, "deprecated": None},
+                {"id": 463322880, "name": "fedora-45", "type": "system", "architecture": "x86", "image_size": None, "deprecated": None},
+            ])
+
+        def fake_rest_open(req, timeout=None):
+            rest_urls.append(req.full_url)
+            if "type=snapshot" in req.full_url:
+                return self._fake_rest_resp({
+                    "images": [{"id": 501, "deprecation": {"announced": "2026-11-01T00:00:00Z"}}],
+                    "meta": {"pagination": {"page": 1, "next_page": None}},
+                })
+            if "type=backup" in req.full_url:
+                return self._fake_rest_resp({
+                    "images": [{"id": 701, "deprecation": {"announced": "2026-11-05T00:00:00Z"}}],
+                    "meta": {"pagination": {"page": 1, "next_page": None}},
+                })
+            return self._fake_rest_resp({
+                "images": [
+                    {
+                        "id": 342035601,
+                        "name": "fedora-43",
+                        "deprecation": {
+                            "announced": "2026-11-12T00:00:00Z",
+                            "unavailable_after": "2027-02-09T00:00:00Z",
+                        },
+                    },
+                    {"id": 463322880, "name": "fedora-45", "deprecation": None},
+                ],
+                "meta": {"pagination": {"page": 1, "next_page": None}},
+            })
+
+        with patch.dict(os.environ, {"HCLOUD_TOKEN": secret}, clear=False), \
+                patch.object(hcloud, "run", side_effect=fake_hcloud_run), \
+                patch.object(hcloud, "_default_rest_opener", return_value=self._fake_opener_obj(fake_rest_open)):
+            buf_img = io.StringIO()
+            with redirect_stdout(buf_img):
+                rc_img = cli.main(["images", "--type", "system", "--arch", "x86"])
+            self.assertEqual(rc_img, 0)
+            self.assertNotIn(secret, buf_img.getvalue())
+            img_data = json.loads(buf_img.getvalue())
+            self.assertEqual(img_data["summary"]["deprecated_count"], 1)
+            fed43 = next(i for i in img_data["images"] if i["id"] == 342035601)
+            self.assertEqual(fed43["deprecation"]["unavailable_after"], "2027-02-09T00:00:00Z")
+
+            buf_snap = io.StringIO()
+            with redirect_stdout(buf_snap):
+                rc_snap = cli.main(["snapshots", "--arch", "x86"])
+            self.assertEqual(rc_snap, 0)
+            snap_data = json.loads(buf_snap.getvalue())
+            self.assertEqual(snap_data["summary"]["deprecated_count"], 1)
+
+            buf_bak = io.StringIO()
+            with redirect_stdout(buf_bak):
+                rc_bak = cli.main(["backups"])
+            self.assertEqual(rc_bak, 0)
+            bak_data = json.loads(buf_bak.getvalue())
+            self.assertEqual(bak_data["summary"]["deprecated_count"], 1)
+
+        self.assertEqual(len(rest_urls), 3)
+        self.assertIn("include_deprecated=true&type=system&architecture=x86", rest_urls[0])
+        self.assertIn("include_deprecated=true&type=snapshot&architecture=x86", rest_urls[1])
+        self.assertIn("include_deprecated=true&type=backup", rest_urls[2])
+
+    def test_preflight_blocks_hcloud_161_token_mode_via_rest_enrichment(self):
+        # Covers both fedora-43 and a non-hardcoded deprecated image ("legacy-os-9")
+        # when hcloud 1.61.0 drops "deprecation" and emits only "deprecated": null.
+        for img_name, img_id, allow_unavail in (
+            ("fedora-43", 342035601, True),
+            ("legacy-os-9", 888001, False),
+        ):
+            with self.subTest(image=img_name):
+                rest_calls: list[str] = []
+
+                def fake_hcloud_run(base_args, auth, timeout=None, hcloud_bin="hcloud"):
+                    key = " ".join(base_args[:2])
+                    if key == "server list":
+                        return "[]"
+                    if key == "server-type list":
+                        return json.dumps([{
+                            "id": 103, "name": "cx23", "architecture": "x86", "category": "cost_optimized",
+                            "locations": [{"id": 1, "name": "fsn1", "available": not allow_unavail, "deprecation": None}],
+                        }])
+                    if key == "location list":
+                        return json.dumps([{"id": 1, "name": "fsn1"}])
+                    if key == "image list":
+                        return json.dumps([
+                            {"id": img_id, "name": img_name, "type": "system", "architecture": "x86", "deprecated": None},
+                        ])
+                    if key == "ssh-key list":
+                        return json.dumps([{"id": 1, "name": "key-a"}])
+                    raise AssertionError(f"unexpected {base_args}")
+
+                def fake_rest_open(req, timeout=None):
+                    rest_calls.append(req.full_url)
+                    return self._fake_rest_resp({
+                        "images": [{
+                            "id": img_id,
+                            "name": img_name,
+                            "deprecation": {
+                                "announced": "2026-11-12T00:00:00Z",
+                                "unavailable_after": "2027-02-09T00:00:00Z",
+                            },
+                        }],
+                        "meta": {"pagination": {"page": 1, "next_page": None}},
+                    })
+
+                with tempfile.TemporaryDirectory() as tmp:
+                    plan_file = str(Path(tmp) / "plan.json")
+                    plan_obj = servers.create_plan("web-1", "cx23", "fsn1", img_name, ["key-a"])
+                    servers.write_plan_file(plan_obj, plan_file)
+                    argv = ["server", "preflight", "--plan", plan_file]
+                    if allow_unavail:
+                        argv.append("--allow-unavailable")
+                    with patch.dict(os.environ, {"HCLOUD_TOKEN": "tok-pf161-123"}, clear=False), \
+                            patch.object(hcloud, "run", side_effect=fake_hcloud_run), \
+                            patch.object(hcloud, "_default_rest_opener", return_value=self._fake_opener_obj(fake_rest_open)):
+                        out = io.StringIO()
+                        with redirect_stdout(out):
+                            rc = cli.main(argv)
+                    self.assertEqual(rc, cli.EXIT_PREFLIGHT)
+                    res = json.loads(out.getvalue())
+                    self.assertFalse(res["passed"])
+                    by_name = {c["check"]: c for c in res["checks"]}
+                    self.assertFalse(by_name["image_not_deprecated"]["ok"])
+                    self.assertTrue(any("https://api.hetzner.cloud/v1/images?include_deprecated=true" in u for u in rest_calls))
+
+    def test_preflight_blocks_fedora_43_and_numeric_ids_in_context_mode_on_hcloud_161(self):
+        # Context mode forbids REST token scraping; DEPRECATED_SYSTEM_IMAGES still blocks
+        # fedora-43 and its numeric IDs (342035601 x86, 342035605 arm) on hcloud 1.61.0.
+        cases = (
+            ("fedora-43", "cx23", "x86", 342035601),
+            ("342035601", "cx23", "x86", 342035601),
+            ("342035605", "cax11", "arm", 342035605),
+        )
+        for img_sel, st_name, arch, img_id in cases:
+            with self.subTest(image=img_sel, server_type=st_name):
+                def fake_hcloud_run(base_args, auth, timeout=None, hcloud_bin="hcloud"):
+                    key = " ".join(base_args[:2])
+                    if key == "server list":
+                        return "[]"
+                    if key == "server-type list":
+                        return json.dumps([{
+                            "id": 103, "name": st_name, "architecture": arch, "category": "cost_optimized",
+                            "locations": [{"id": 1, "name": "fsn1", "available": True, "deprecation": None}],
+                        }])
+                    if key == "location list":
+                        return json.dumps([{"id": 1, "name": "fsn1"}])
+                    if key == "image list":
+                        # hcloud 1.61.0 strips deprecation and emits deprecated: null
+                        return json.dumps([
+                            {"id": img_id, "name": "fedora-43", "type": "system", "architecture": arch, "deprecated": None},
+                        ])
+                    if key == "ssh-key list":
+                        return json.dumps([{"id": 1, "name": "key-a"}])
+                    raise AssertionError(f"unexpected {base_args}")
+
+                with tempfile.TemporaryDirectory() as tmp:
+                    plan_file = str(Path(tmp) / "ctx-plan.json")
+                    plan_obj = servers.create_plan(
+                        "ctx-fed43", st_name, "fsn1", img_sel, ["key-a"], planned_context="proj-a"
+                    )
+                    servers.write_plan_file(plan_obj, plan_file)
+                    env_clean = {k: v for k, v in os.environ.items() if k != "HCLOUD_TOKEN"}
+                    with patch.dict(os.environ, env_clean, clear=True), \
+                            patch.object(hcloud, "run", side_effect=fake_hcloud_run), \
+                            patch.object(
+                                hcloud,
+                                "_default_rest_opener",
+                                side_effect=AssertionError("REST opener must never run in --context mode"),
+                            ):
+                        out = io.StringIO()
+                        with redirect_stdout(out):
+                            rc = cli.main(["--context", "proj-a", "server", "preflight", "--plan", plan_file])
+                    self.assertEqual(rc, cli.EXIT_PREFLIGHT)
+                    res = json.loads(out.getvalue())
+                    self.assertFalse(res["passed"])
+                    by_name = {c["check"]: c for c in res["checks"]}
+                    self.assertFalse(by_name["image_not_deprecated"]["ok"])
+                    self.assertIn("2027-02-09", by_name["image_not_deprecated"]["detail"])
+                    self.assertEqual(len(res["warnings"]), 1)
+                    self.assertEqual(res["warnings"][0]["code"], "IMAGE_DEPRECATED")
+
+    def test_preflight_blocked_stderr_lists_fail_before_pass_in_create_and_snipe(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1. server create blocked on location_available (1 FAIL, 9 PASS)
+            plan_u24 = servers.create_plan("web-u24", "cx43", "fsn1", "ubuntu-24.04", ["key-a"])
+            plan_u24_file = str(Path(tmp) / "u24.json")
+            servers.write_plan_file(plan_u24, plan_u24_file)
+
+            # 2. server snipe blocked on image_not_deprecated (1 FAIL, 9 PASS, aborts poll 1)
+            plan_f43 = servers.create_plan("web-f43", "cx23", "fsn1", "fedora-43", ["key-a"])
+            plan_f43_file = str(Path(tmp) / "f43.json")
+            servers.write_plan_file(plan_f43, plan_f43_file)
+
+            def fake_json(argv, auth, timeout=None, hcloud_bin="hcloud"):
+                key = " ".join(argv[:2])
+                if key == "server list":
+                    return []
+                if key == "server-type list":
+                    return [
+                        {
+                            "id": 103, "name": "cx43", "architecture": "x86",
+                            "locations": [{"location": "fsn1", "available": False, "deprecation": None}],
+                        },
+                        {
+                            "id": 101, "name": "cx23", "architecture": "x86",
+                            "locations": [{"location": "fsn1", "available": True, "deprecation": None}],
+                        },
+                    ]
+                if key == "location list":
+                    return [{"id": 1, "name": "fsn1"}]
+                if key == "image list":
+                    return [
+                        {"id": 10, "name": "ubuntu-24.04", "architecture": "x86", "deprecation": None},
+                        {"id": 342035601, "name": "fedora-43", "architecture": "x86", "deprecated": None},
+                    ]
+                if key == "ssh-key list":
+                    return [{"id": 1, "name": "key-a"}]
+                raise AssertionError(f"unexpected {argv}")
+
+            with patch.dict(os.environ, {"HCLOUD_TOKEN": "tok-stderr-123"}, clear=False), \
+                    patch.object(servers, "run_json", side_effect=fake_json):
+                err_create = io.StringIO()
+                with redirect_stderr(err_create):
+                    rc_create = cli.main([
+                        "server", "create",
+                        "--plan", plan_u24_file,
+                        "--plan-hash", plan_u24["plan_hash"],
+                        "--approve", "--dry-run",
+                    ])
+                self.assertEqual(rc_create, cli.EXIT_PREFLIGHT)
+                lines_c = err_create.getvalue().splitlines()
+                self.assertTrue(lines_c[0].startswith("error [PREFLIGHT_BLOCKED]"))
+                bullet_c = [ln for ln in lines_c[1:] if ln.startswith(" - ")]
+                self.assertEqual(len(bullet_c), 10)
+                self.assertTrue(bullet_c[0].startswith(" - [FAIL] location_available:"), bullet_c)
+                self.assertTrue(all(ln.startswith(" - [PASS] ") for ln in bullet_c[1:]), bullet_c)
+
+                err_snipe = io.StringIO()
+                with patch.object(radar, "run_json", side_effect=fake_json), \
+                        redirect_stderr(err_snipe):
+                    rc_snipe = cli.main([
+                        "server", "snipe",
+                        "--plan", plan_f43_file,
+                        "--plan-hash", plan_f43["plan_hash"],
+                        "--approve", "--dry-run",
+                        "--interval", "30", "--jitter", "0", "--max-polls", "1",
+                    ])
+                self.assertEqual(rc_snipe, cli.EXIT_PREFLIGHT)
+                lines_s = err_snipe.getvalue().splitlines()
+                self.assertTrue(lines_s[0].startswith("error [PREFLIGHT_BLOCKED]"))
+                bullet_s = [ln for ln in lines_s[1:] if ln.startswith(" - ")]
+                self.assertEqual(len(bullet_s), 10)
+                self.assertTrue(bullet_s[0].startswith(" - [FAIL] image_not_deprecated:"), bullet_s)
+                self.assertTrue(all(ln.startswith(" - [PASS] ") for ln in bullet_s[1:]), bullet_s)
 
 
 class TestRoutesAndContractDiscoverability(unittest.TestCase):

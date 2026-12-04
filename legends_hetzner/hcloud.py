@@ -18,12 +18,16 @@ import shutil
 import subprocess
 from dataclasses import dataclass
 import urllib.error
+import urllib.parse
 import urllib.request
 
 from . import __version__
 
 _REAL_SUBPROCESS_RUN = subprocess.run
 HETZNER_SERVER_TYPES_URL = "https://api.hetzner.cloud/v1/server_types"
+HETZNER_IMAGES_URL = "https://api.hetzner.cloud/v1/images"
+_ALLOWED_REST_IMAGE_TYPES = frozenset({"system", "app", "snapshot", "backup"})
+_ALLOWED_REST_IMAGE_ARCHS = frozenset({"x86", "arm"})
 _MAX_REST_BYTES = 2 * 1024 * 1024
 _KNOWN_CONTEXT_TOKENS: set[str] = set()
 _CONTEXT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -293,7 +297,7 @@ def _default_rest_opener():
 
 
 def _resolve_rest_token(auth: Auth) -> str | None:
-    """Resolve the active token for read-only REST server_types enrichment.
+    """Resolve the active token for read-only REST catalog enrichment.
 
     Never reads third-party CLI credential stores (%APPDATA%/hcloud/cli.toml
     or ~/.config/hcloud/cli.toml) in Python per Windows 11 EDR Gate Law 3.
@@ -457,6 +461,164 @@ def enrich_server_types_via_rest(
     return items, enriched_any
 
 
+def _images_need_enrichment(items: list) -> bool:
+    """Return True when hcloud (such as 1.61.0) omitted image.deprecation."""
+    if not isinstance(items, list) or not items:
+        return False
+    for item in items:
+        if isinstance(item, dict) and "deprecation" not in item:
+            return True
+    return False
+
+
+def _extract_image_list_filters(base_args: list[str]) -> tuple[str | None, str | None]:
+    """Extract single --type and --architecture filters from `image list` args."""
+    types_found: list[str] = []
+    archs_found: list[str] = []
+    args = list(base_args)
+    idx = 2
+    while idx < len(args):
+        part = str(args[idx])
+        if part in ("--type", "-t") and idx + 1 < len(args):
+            types_found.append(str(args[idx + 1]).strip().lower())
+            idx += 2
+            continue
+        if part.startswith("--type="):
+            types_found.append(part.split("=", 1)[1].strip().lower())
+            idx += 1
+            continue
+        if part in ("--architecture", "-a") and idx + 1 < len(args):
+            archs_found.append(str(args[idx + 1]).strip().lower())
+            idx += 2
+            continue
+        if part.startswith("--architecture="):
+            archs_found.append(part.split("=", 1)[1].strip().lower())
+            idx += 1
+            continue
+        idx += 1
+    img_type = (
+        types_found[0]
+        if len(types_found) == 1 and types_found[0] in _ALLOWED_REST_IMAGE_TYPES
+        else None
+    )
+    img_arch = (
+        archs_found[0]
+        if len(archs_found) == 1 and archs_found[0] in _ALLOWED_REST_IMAGE_ARCHS
+        else None
+    )
+    return img_type, img_arch
+
+
+def enrich_images_via_rest(
+    items: list,
+    auth: Auth,
+    timeout: int | float | None = None,
+    opener=None,
+    image_type: str | None = None,
+    architecture: str | None = None,
+) -> tuple[list, bool]:
+    """Enrich image list with post-2026-11-02 `deprecation` objects from REST API.
+
+    Used when an older hcloud binary (such as 1.61.0) strips image.deprecation
+    and emits legacy `"deprecated": null` from `hcloud image list -o json`.
+    Read-only, stdlib only, official endpoint only, token mode only (never reads
+    third-party CLI credential stores in `--context` mode). Fails open to the
+    original CLI list if unreachable.
+    """
+    if not _images_need_enrichment(items):
+        return items, False
+    token = _resolve_rest_token(auth)
+    if not token:
+        return items, False
+    bounded = clamp_timeout(timeout)
+    if opener is not None:
+        open_fn = opener
+    else:
+        open_fn = _default_rest_opener().open
+    want_type = (image_type or "").strip().lower() if isinstance(image_type, str) else ""
+    if want_type not in _ALLOWED_REST_IMAGE_TYPES:
+        want_type = ""
+    want_arch = (architecture or "").strip().lower() if isinstance(architecture, str) else ""
+    if want_arch not in _ALLOWED_REST_IMAGE_ARCHS:
+        want_arch = ""
+
+    rest_by_id: dict[int, dict] = {}
+    page = 1
+    try:
+        while page <= 20:
+            params: list[tuple[str, str]] = [("include_deprecated", "true")]
+            if want_type:
+                params.append(("type", want_type))
+            if want_arch:
+                params.append(("architecture", want_arch))
+            params.append(("per_page", "50"))
+            params.append(("page", str(page)))
+            url = f"{HETZNER_IMAGES_URL}?{urllib.parse.urlencode(params)}"
+            if not url.startswith("https://api.hetzner.cloud/v1/images?"):
+                raise ValueError("Refusing non-official Hetzner REST endpoint")
+            req = urllib.request.Request(
+                url,
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Accept": "application/json",
+                    "User-Agent": f"legends-hetzner/{__version__}",
+                },
+                method="GET",
+            )
+            with open_fn(req, timeout=bounded) as resp:
+                raw = resp.read(_MAX_REST_BYTES + 1)
+            if len(raw) > _MAX_REST_BYTES:
+                raise ValueError("REST response exceeds _MAX_REST_BYTES limit")
+            payload = json.loads(_to_str(raw))
+            if not isinstance(payload, dict):
+                break
+            img_list = payload.get("images")
+            if not isinstance(img_list, list):
+                break
+            for img in img_list:
+                if not isinstance(img, dict):
+                    continue
+                img_id = img.get("id")
+                if isinstance(img_id, int) and not isinstance(img_id, bool):
+                    rest_by_id[img_id] = img
+            meta = payload.get("meta")
+            pagination = meta.get("pagination") if isinstance(meta, dict) else None
+            next_page = pagination.get("next_page") if isinstance(pagination, dict) else None
+            if not isinstance(next_page, int) or isinstance(next_page, bool) or next_page <= page:
+                break
+            page = next_page
+    except (
+        urllib.error.URLError,
+        urllib.error.HTTPError,
+        http.client.HTTPException,
+        TimeoutError,
+        OSError,
+        ValueError,
+        json.JSONDecodeError,
+    ):
+        return items, False
+
+    if not rest_by_id:
+        return items, False
+
+    enriched_any = False
+    for item in items:
+        if not isinstance(item, dict) or "deprecation" in item:
+            continue
+        item_id = item.get("id")
+        rest_img = (
+            rest_by_id.get(item_id)
+            if isinstance(item_id, int) and not isinstance(item_id, bool)
+            else None
+        )
+        if not isinstance(rest_img, dict):
+            continue
+        if "deprecation" in rest_img:
+            item["deprecation"] = rest_img["deprecation"]
+            enriched_any = True
+    return items, enriched_any
+
+
 def run_json(base_args: list[str], auth: Auth, timeout: int | float | None = None,
              hcloud_bin: str = "hcloud"):
     """Run one hcloud call and parse stdout as JSON."""
@@ -476,4 +638,17 @@ def run_json(base_args: list[str], auth: Auth, timeout: int | float | None = Non
         and subprocess.run is _REAL_SUBPROCESS_RUN
     ):
         parsed, _ = enrich_server_types_via_rest(parsed, auth, timeout=timeout)
+    elif (
+        isinstance(parsed, list)
+        and list(base_args)[:2] == ["image", "list"]
+        and subprocess.run is _REAL_SUBPROCESS_RUN
+    ):
+        img_type, img_arch = _extract_image_list_filters(base_args)
+        parsed, _ = enrich_images_via_rest(
+            parsed,
+            auth,
+            timeout=timeout,
+            image_type=img_type,
+            architecture=img_arch,
+        )
     return parsed

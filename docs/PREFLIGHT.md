@@ -55,7 +55,7 @@ selection and rate-limit-safe sniping) and confirm:
   unavailable for new servers since 2026-11-30 and is guarded by both
   `server plan` (`IMAGE_UNAVAILABLE`, exit 2) and `server preflight`
   (`image_not_deprecated`, exit 3). Fedora 43 was deprecated on 2026-11-12
-  (unavailable after 2027-02-12); Fedora 42 and openSUSE 15 are already
+  (unavailable after 2027-02-09); Fedora 42 and openSUSE 15 are already
   unavailable; Fedora 45 arrived 2026-12-01 alongside Fedora 44 and Ubuntu
   26.04 (changelog; see `docs/API-CHANGES.md`).
 - The server type exists in the chosen location. Server types are

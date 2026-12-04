@@ -8,7 +8,7 @@
   ],
   "runtime": {
     "language": "Python 3.11+ stdlib only",
-    "provider": "hcloud CLI as external upstream dependency (argv, shell=False, bounded timeout, location not datacenter) plus stdlib read-only REST server_types availability enrichment when hcloud 1.61 omits available/category",
+    "provider": "hcloud CLI as external upstream dependency (argv, shell=False, bounded timeout, location not datacenter) plus stdlib read-only REST enrichment when hcloud 1.61 omits server_types availability/category or image.deprecation (token mode only)",
     "hcloud_versions": ["1.61.0", "1.70.1", "1.72.1"],
     "hcloud_security_floor": "1.70.2",
     "hcloud_security_advisory": "CVE-2026-111943",
@@ -94,7 +94,7 @@
         "SSH key required (at least one; names or numeric IDs)",
         "location accepts name or numeric ID",
         "refuses retired debian-11 image (and IDs 45557056, 103907373, unavailable since 2026-11-30) with IMAGE_UNAVAILABLE (exit 2)",
-        "warns on deprecated fedora-43 image (deprecated 2026-11-12, unavailable after 2027-02-12) in warnings[] and stderr",
+        "warns on deprecated fedora-43 image (and IDs 342035601, 342035605; deprecated 2026-11-12, unavailable after 2027-02-09) in warnings[] and stderr",
         "refuses to overwrite existing --out",
         "user-data optional, <=32768 bytes, must start with #cloud-config or #!/",
         "emits immutable plan file {plan:{...planned_context...}, plan_hash:sha256:...} with timezone-aware created_at"
@@ -106,7 +106,7 @@
       "auth": "live read-only, requires explicit auth; enforces planned_context then checks name/type/location/image/keys plus support/arch/deprecation/availability",
       "checks": ["name_available", "server_type_exists", "location_exists", "image_exists", "ssh_keys_exist", "location_supported", "location_available", "location_not_deprecated", "image_not_deprecated", "arch_compatible"],
       "schema": "Observed hcloud server_type.locations[] entries carry id,name,deprecation, with available/recommended added in newer versions. The adapter also tolerates a string location selector field. The legacy deprecated boolean was removed 2026-11-02 (deprecation object is authoritative); datacenter endpoints were removed 2026-10-01; debian-11 became unavailable for new orders on 2026-11-30 and is always guarded.",
-      "strictness": "All five list probes must return JSON arrays or the run fails HCLOUD_BAD_JSON (no false pass). Missing type locations[] or missing type/image architecture blocks. Duplicate image names resolve by type architecture; exact numeric image IDs pin and may fail incompatible. Retired debian-11 (or IDs 45557056/103907373) always fails image_not_deprecated.",
+      "strictness": "All five list probes must return JSON arrays or the run fails HCLOUD_BAD_JSON (no false pass). Missing type locations[] or missing type/image architecture blocks. Duplicate image names resolve by type architecture; exact numeric image IDs pin and may fail incompatible. Retired debian-11 (or IDs 45557056/103907373) and deprecated fedora-43 (or IDs 342035601/342035605) always fail image_not_deprecated.",
       "capacity": "available=true is capacity indication, not guarantee; available=false means catalog reports no capacity and blocks by default (pass --allow-unavailable to bypass catalog available=false while still enforcing all 9 other checks); missing available (hcloud 1.61 without REST enrichment) is labeled unknown.",
       "output": "JSON {passed, checks:[...], failures:[...], warnings:[...]}; exit 3 when passed=false",
       "writes": "none"

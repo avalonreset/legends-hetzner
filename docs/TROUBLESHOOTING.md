@@ -84,7 +84,7 @@ values exactly.
   section of the API reference.
 - Debian 11 images became unavailable for new servers on 2026-11-30 and are
   guarded by `server plan` and `server preflight`. Fedora 43 was deprecated
-  on 2026-11-12 (unavailable after 2027-02-12); prefer `debian-12`,
+  on 2026-11-12 (unavailable after 2027-02-09); prefer `debian-12`,
   `debian-13`, `ubuntu-24.04`, `fedora-44`, or `fedora-45`.
 
 ## Rescue and console

@@ -71,7 +71,7 @@ locations, keys, user data, catalog shapes, and key adjacent deprecations.
 - Images deprecated or unavailable: Debian 11 (unavailable for new orders
   since 2026-11-30, guarded by wrapper:
   `https://docs.hetzner.cloud/changelog#2026-11-30-debian-11-image-is-unavailable-for-new-orders`),
-  Fedora 43 (deprecated 2026-11-12, unavailable after 2027-02-12:
+  Fedora 43 (deprecated 2026-11-12, unavailable after 2027-02-09:
   `https://docs.hetzner.cloud/changelog#2026-11-12-fedora-43-image-is-deprecated`),
   openSUSE 15 (unavailable 2026-07-30:
   `https://docs.hetzner.cloud/changelog#2026-07-30-opensuse-15-image-is-unavailable-for-new-orders`),

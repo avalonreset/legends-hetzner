@@ -75,10 +75,26 @@ DEPRECATED_SYSTEM_IMAGES: dict[str, dict[str, str]] = {
     "fedora-43": {
         "image": "fedora-43",
         "deprecated_date": "2026-11-12",
-        "unavailable_after": "2027-02-12",
+        "unavailable_after": "2027-02-09",
         "replacement": "fedora-44 or fedora-45",
         "changelog_url": "https://docs.hetzner.cloud/changelog#2026-11-12-fedora-43-image-is-deprecated",
-        "reason": "Image 'fedora-43' was deprecated on 2026-11-12 and will be unavailable for new orders after 2027-02-12.",
+        "reason": "Image 'fedora-43' was deprecated on 2026-11-12 and will be unavailable for new orders after 2027-02-09.",
+    },
+    "342035601": {
+        "image": "fedora-43",
+        "deprecated_date": "2026-11-12",
+        "unavailable_after": "2027-02-09",
+        "replacement": "fedora-44 or fedora-45",
+        "changelog_url": "https://docs.hetzner.cloud/changelog#2026-11-12-fedora-43-image-is-deprecated",
+        "reason": "Image ID 342035601 (fedora-43 x86) was deprecated on 2026-11-12 and will be unavailable for new orders after 2027-02-09.",
+    },
+    "342035605": {
+        "image": "fedora-43",
+        "deprecated_date": "2026-11-12",
+        "unavailable_after": "2027-02-09",
+        "replacement": "fedora-44 or fedora-45",
+        "changelog_url": "https://docs.hetzner.cloud/changelog#2026-11-12-fedora-43-image-is-deprecated",
+        "reason": "Image ID 342035605 (fedora-43 arm) was deprecated on 2026-11-12 and will be unavailable for new orders after 2027-02-09.",
     },
 }
 
@@ -680,6 +696,7 @@ def preflight(payload: dict, auth: Auth, hcloud_bin: str = "hcloud",
         if image_obj.get("id") is not None:
             lifecycle_candidates.append(str(image_obj.get("id")))
     retired_notice: dict[str, str] | None = None
+    deprecated_notice: dict[str, str] | None = None
     for candidate in lifecycle_candidates:
         notice = check_image_lifecycle(candidate)
         if notice is None:
@@ -690,12 +707,20 @@ def preflight(payload: dict, auth: Auth, hcloud_bin: str = "hcloud",
             warnings.append(notice)
         if notice["code"] == "IMAGE_UNAVAILABLE" and retired_notice is None:
             retired_notice = notice
+        elif notice["code"] == "IMAGE_DEPRECATED" and deprecated_notice is None:
+            deprecated_notice = notice
 
     if retired_notice is not None:
         check(
             "image_not_deprecated",
             False,
             f"{retired_notice['reason']} Choose a supported image such as {retired_notice['replacement']}.",
+        )
+    elif deprecated_notice is not None:
+        check(
+            "image_not_deprecated",
+            False,
+            f"{deprecated_notice['reason']} Choose a supported image such as {deprecated_notice['replacement']}.",
         )
     elif image_obj is not None:
         if _is_deprecated(image_obj):

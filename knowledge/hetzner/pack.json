@@ -7,7 +7,7 @@
   "files": [
     {
       "path": "api-changes.md",
-      "sha256": "5e81644928072d6016fa0719430ffb672cb56d6623c78f51d2f4b216fc699e44"
+      "sha256": "09035cb0b19e484a550824b4a7dcbdccb07e227940b68dff52e4378a9e7f5350"
     },
     {
       "path": "auth-contexts.md",
@@ -67,7 +67,7 @@
     },
     {
       "path": "troubleshooting.md",
-      "sha256": "5e565649e86aa7c6bddc7e267410ad1e8f10e58a39db7c5ed1709f5d5074fdcd"
+      "sha256": "0d4124a70493d0d1dc83efea22131c86fdfd80a4a2c4f8591c51c7617d56f844"
     }
   ],
   "ontology": {

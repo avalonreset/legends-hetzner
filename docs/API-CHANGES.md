@@ -65,7 +65,7 @@ API; this digest only points at the change.
 |---|---|---|
 | 2026-12-01 | [Fedora 45 image is now available](https://docs.hetzner.cloud/changelog#2026-12-01-fedora-45-now-available) | Current image option (IDs `463322880` x86, `463322912` arm). |
 | 2026-11-30 | [Debian 11 image is unavailable for new orders](https://docs.hetzner.cloud/changelog#2026-11-30-debian-11-image-is-unavailable-for-new-orders) | Retired (IDs `45557056` x86, `103907373` arm). `legends-hetzner server plan` and `server preflight` guard and block `debian-11` for new servers; use `debian-12`, `debian-13`, or `ubuntu-24.04`. |
-| 2026-11-12 | [Fedora 43 image is deprecated](https://docs.hetzner.cloud/changelog#2026-11-12-fedora-43-image-is-deprecated) | Unavailable for new servers after 2027-02-12. Wrapper emits a deprecation warning; prefer `fedora-44` or `fedora-45`. |
+| 2026-11-12 | [Fedora 43 image is deprecated](https://docs.hetzner.cloud/changelog#2026-11-12-fedora-43-image-is-deprecated) | Unavailable for new servers after 2027-02-09 (IDs `342035601` x86, `342035605` arm). Wrapper warns in `server plan` and blocks in `server preflight`; prefer `fedora-44` or `fedora-45`. |
 | 2026-08-31 | [Debian 11 image is deprecated](https://docs.hetzner.cloud/changelog#2026-08-31-debian-11-image-is-deprecated) | Advance notice behind the 2026-11-30 removal above. |
 | 2026-07-30 | [OpenSUSE 15 image is unavailable for new servers](https://docs.hetzner.cloud/changelog#2026-07-30-opensuse-15-image-is-unavailable-for-new-orders) | Do not plan on it. |
 | 2026-06-30 | [Fedora 42 image is unavailable for new servers](https://docs.hetzner.cloud/changelog#2026-06-30-fedora-42-image-is-unavailable-for-new-orders) | Do not plan on it. |
@@ -73,7 +73,7 @@ API; this digest only points at the change.
 | 2026-04-30 | [OpenSUSE 15 image is deprecated](https://docs.hetzner.cloud/changelog#2026-04-30-opensuse-15-image-is-deprecated) | Announcement behind the 2026-07-30 removal. |
 | 2026-03-30 | [Fedora 42 image is deprecated](https://docs.hetzner.cloud/changelog#2026-03-30-fedora-42-image-is-deprecated) | Announcement behind the 2026-06-30 removal. |
 | 2026-02-05 | [Fedora 41 image is unavailable for new servers](https://docs.hetzner.cloud/changelog#2026-02-05-fedora-41-image-is-unavailable-for-new-orders) | Do not plan on it. |
-| 2025-12-18 | [Fedora 43 and openSUSE Leap 16 now available](https://docs.hetzner.cloud/changelog#2025-12-18-fedora-43-and-opensuse-16-now-available) | Note `fedora-43` was deprecated 2026-11-12 (unavailable after 2027-02-12). |
+| 2025-12-18 | [Fedora 43 and openSUSE Leap 16 now available](https://docs.hetzner.cloud/changelog#2025-12-18-fedora-43-and-opensuse-16-now-available) | Note `fedora-43` was deprecated 2026-11-12 (unavailable after 2027-02-09). |
 | 2025-10-28 | [Fedora 41 image is deprecated](https://docs.hetzner.cloud/changelog#2025-10-28-fedora-41-image-is-deprecated) | Announcement behind the 2026-02-05 removal. |
 | 2025-08-01 | [Ubuntu 20.04 is unavailable for new orders](https://docs.hetzner.cloud/changelog#2025-08-01-ubuntu-2004-is-unavailable-for-new-orders) | Do not plan on it. |
 

@@ -47,7 +47,7 @@ receipt statuses exactly.
 - Datacenter endpoints: 410 Gone since 2026-10-01. Use locations.
 - `deprecated` field removed 2026-11-02; read `deprecation`.
 - Debian 11 unavailable for new servers since 2026-11-30 (guarded by wrapper);
-  Fedora 43 deprecated 2026-11-12 (unavailable after 2027-02-12).
+  Fedora 43 deprecated 2026-11-12 (unavailable after 2027-02-09).
 - Rescue: Debian-based PXE live environment, runs in memory. Console is
   for recovery; its VNC keyboard is not always reliable per the FAQ.
 
