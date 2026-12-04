@@ -666,11 +666,12 @@ class RecursionErrorHandlingTest(unittest.TestCase):
         with self.assertRaises(RecursionError):
             H.loads_json_bounded(over_limit)
 
-        # Malformed escaped quotes stay linear time (no ReDoS in depth scanner)
-        start = time.perf_counter()
-        with self.assertRaises(H.json.JSONDecodeError):
-            H.loads_json_bounded('\\"' * 20_000)
-        self.assertLess(time.perf_counter() - start, 0.5)
+        # Unterminated string with repeated escaped quotes stays strictly O(N) (< 1.0s)
+        for bad_payload in ('{"x": "' + (r'\"' * 50_000), r'\"' * 50_000):
+            start = time.perf_counter()
+            with self.assertRaises(H.json.JSONDecodeError):
+                H.loads_json_bounded(bad_payload)
+            self.assertLess(time.perf_counter() - start, 1.0)
 
     def test_redact_obj_handles_depth_2000_iteratively(self):
         # Directly constructed deep Python dicts/lists must never raise RecursionError

@@ -50,7 +50,7 @@ _WINDOWS_SCRIPT_SHIM_EXTS = frozenset({
     ".ps1",
 })
 _WINDOWS_BIN_EXTS = (".exe", ".com")
-_JSON_DEPTH_TOKEN_RE = re.compile(r'"(?:[^"\\]++|\\[\s\S])*+"|\\[\s\S]|[{\[\]}]')
+_JSON_DEPTH_TOKEN_RE = re.compile(r'"(?:[^"\\]++|\\[\s\S])*+"?|[{\[\]}]')
 # Overrides stripped from the child env: custom endpoints could divert the
 # token; debug/quiet/context overrides could log secrets, blank JSON output,
 # or bypass single-source auth isolation. Upstream public defaults only.
