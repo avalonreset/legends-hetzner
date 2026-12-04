@@ -14,8 +14,8 @@ import http.client
 import json
 import os
 import re
-import shutil
 import subprocess
+import sys
 from dataclasses import dataclass
 import urllib.error
 import urllib.parse
@@ -36,7 +36,21 @@ DEFAULT_TIMEOUT = 30
 MIN_TIMEOUT = 1
 MAX_TIMEOUT = 120
 ERROR_SNIPPET_MAX = 2000
+MAX_JSON_DEPTH = 64
 TOKEN_ENV = "HCLOUD_TOKEN"
+_WINDOWS_SCRIPT_SHIM_EXTS = frozenset({
+    ".bat",
+    ".cmd",
+    ".vbs",
+    ".vbe",
+    ".js",
+    ".jse",
+    ".wsf",
+    ".wsh",
+    ".ps1",
+})
+_WINDOWS_BIN_EXTS = (".exe", ".com")
+_JSON_DEPTH_TOKEN_RE = re.compile(r'"(?:[^"\\]++|\\[\s\S])*+"|\\[\s\S]|[{\[\]}]')
 # Overrides stripped from the child env: custom endpoints could divert the
 # token; debug/quiet/context overrides could log secrets, blank JSON output,
 # or bypass single-source auth isolation. Upstream public defaults only.
@@ -55,28 +69,28 @@ STRIPPED_CHILD_ENV = (
 
 # Redact only the known token value and credential-labeled values. Never a
 # bare hex digest: plan_hash and user_data_sha256 must stay printable.
+# Patterns use possessive quantifiers and Python key filtering to stay O(N).
 _AUTHORIZATION_RE = re.compile(
-    r'(?i)(Authorization\s*:\s*(?:[A-Za-z0-9._-]+\s+(?=[^\s"\',}\]]+))?)'
-    r'(\[REDACTED\]|[^\s"\',}\]]+)'
+    r'(?i)(Authorization\s*+:\s*+(?:[A-Za-z0-9._-]++\s++(?=[^\s"\',}\]]+))?)'
+    r'(\[REDACTED\]|[^\s"\',}\]]++)'
 )
-_BEARER_RE = re.compile(r'(?i)(\bBearer\s+)(\[REDACTED\]|[^\s"\',}\]]+)')
-_JSON_DQ_RE = re.compile(
-    r'(?i)("[^"\\]*(?:\\.[^"\\]*)*(?:token|secret|api[_-]?key|authorization)'
-    r'[^"\\]*(?:\\.[^"\\]*)*"\s*:\s*")((?:\\.|[^"\\])*)"'
+_BEARER_RE = re.compile(r'(?i)(\bBearer\s++)(\[REDACTED\]|[^\s"\',}\]]++)')
+_JSON_KEY_RE = re.compile(r"(?i)(?:token|secret|api[_-]?key|authorization)")
+_KV_KEY_RE = re.compile(r"(?i)(?:token|api[_-]?key|secret)")
+_JSON_DQ_PAIR_RE = re.compile(
+    r'\\[\s\S]|("(?:[^"\\]++|\\[\s\S])*+"\s*+:\s*+")((?:[^"\\]++|\\[\s\S])*+)"'
 )
-_JSON_SQ_RE = re.compile(
-    r"(?i)('[^'\\]*(?:\\.[^'\\]*)*(?:token|secret|api[_-]?key|authorization)"
-    r"[^'\\]*(?:\\.[^'\\]*)*'\s*:\s*')((?:\\.|[^'\\])*)'"
+_JSON_SQ_PAIR_RE = re.compile(
+    r"\\[\s\S]|('(?:[^'\\]++|\\[\s\S])*+'\s*+:\s*+')((?:[^'\\]++|\\[\s\S])*+)'"
 )
-_KV_DQ_RE = re.compile(
-    r'(?i)([\w.\-]*?(?:token|api[_-]?key|secret)[\w.\-]*\s*[:=]\s*")((?:\\.|[^"\\])*)"'
+_KV_DQ_PAIR_RE = re.compile(
+    r'(?<![\w.\-])([\w.\-]++)(\s*+[:=]\s*+")((?:[^"\\]++|\\[\s\S])*+)"'
 )
-_KV_SQ_RE = re.compile(
-    r"(?i)([\w.\-]*?(?:token|api[_-]?key|secret)[\w.\-]*\s*[:=]\s*')((?:\\.|[^'\\])*)'"
+_KV_SQ_PAIR_RE = re.compile(
+    r"(?<![\w.\-])([\w.\-]++)(\s*+[:=]\s*+')((?:[^'\\]++|\\[\s\S])*+)'"
 )
-_KV_RE = re.compile(
-    r'(?i)([\w.\-]*?(?:token|api[_-]?key|secret)[\w.\-]*\s*[:=]\s*["\']?)'
-    r'(\[REDACTED\]|[^"\'\s,}\]]+)'
+_KV_UNQ_RE = re.compile(
+    r'(?<![\w.\-])([\w.\-]++)(\s*+[:=]\s*+["\']?+)(\[REDACTED\]|[^"\'\s,}\]]++)'
 )
 _SENSITIVE_KEY_RE = re.compile(r"(?i)(token|secret|api[_-]?key|bearer|authorization)")
 
@@ -118,10 +132,64 @@ def _to_str(value) -> str:
         return "<undecodable>"
 
 
+def loads_json_bounded(text: str, *, max_depth: int = MAX_JSON_DEPTH, **kwargs):
+    """Parse JSON after enforcing a deterministic linear-time nesting ceiling."""
+    if not isinstance(text, str):
+        raise TypeError(f"the JSON object must be str, not {type(text).__name__}")
+    depth = 0
+    for match in _JSON_DEPTH_TOKEN_RE.finditer(text):
+        tok = match.group(0)
+        if tok == "{" or tok == "[":
+            depth += 1
+            if depth > max_depth:
+                raise RecursionError(
+                    f"JSON nesting exceeds maximum depth of {max_depth}"
+                )
+        elif tok == "}" or tok == "]":
+            if depth > 0:
+                depth -= 1
+    return json.loads(text, **kwargs)
+
+
 def _redact_match(match: re.Match[str]) -> str:
     if match.group(2) == "[REDACTED]":
         return match.group(0)
     return f"{match.group(1)}[REDACTED]"
+
+
+def _redact_json_dq(match: re.Match[str]) -> str:
+    prefix = match.group(1)
+    if prefix is None or not _JSON_KEY_RE.search(prefix):
+        return match.group(0)
+    return f'{prefix}[REDACTED]"'
+
+
+def _redact_json_sq(match: re.Match[str]) -> str:
+    prefix = match.group(1)
+    if prefix is None or not _JSON_KEY_RE.search(prefix):
+        return match.group(0)
+    return f"{prefix}[REDACTED]'"
+
+
+def _redact_kv_dq(match: re.Match[str]) -> str:
+    key = match.group(1)
+    if not _KV_KEY_RE.search(key):
+        return match.group(0)
+    return f'{key}{match.group(2)}[REDACTED]"'
+
+
+def _redact_kv_sq(match: re.Match[str]) -> str:
+    key = match.group(1)
+    if not _KV_KEY_RE.search(key):
+        return match.group(0)
+    return f"{key}{match.group(2)}[REDACTED]'"
+
+
+def _redact_kv_unq(match: re.Match[str]) -> str:
+    key = match.group(1)
+    if not _KV_KEY_RE.search(key) or match.group(3) == "[REDACTED]":
+        return match.group(0)
+    return f"{key}{match.group(2)}[REDACTED]"
 
 
 def redact_text(text: str) -> str:
@@ -129,46 +197,75 @@ def redact_text(text: str) -> str:
     if not text:
         return "" if text is None else text
     out = _to_str(text)
-    token = os.environ.get(TOKEN_ENV, "")
+    token = (os.environ.get(TOKEN_ENV) or "").strip()
     if token:
         out = out.replace(token, "[REDACTED]")
     for ctx_token in tuple(_KNOWN_CONTEXT_TOKENS):
-        if ctx_token:
-            out = out.replace(ctx_token, "[REDACTED]")
+        cleaned_ctx = (ctx_token or "").strip() if isinstance(ctx_token, str) else ""
+        if cleaned_ctx:
+            out = out.replace(cleaned_ctx, "[REDACTED]")
     out = _AUTHORIZATION_RE.sub(_redact_match, out)
     out = _BEARER_RE.sub(_redact_match, out)
-    out = _JSON_DQ_RE.sub(r'\1[REDACTED]"', out)
-    out = _JSON_SQ_RE.sub(r"\1[REDACTED]'", out)
-    out = _KV_DQ_RE.sub(r'\1[REDACTED]"', out)
-    out = _KV_SQ_RE.sub(r"\1[REDACTED]'", out)
-    return _KV_RE.sub(_redact_match, out)
+    out = _JSON_DQ_PAIR_RE.sub(_redact_json_dq, out)
+    out = _JSON_SQ_PAIR_RE.sub(_redact_json_sq, out)
+    out = _KV_DQ_PAIR_RE.sub(_redact_kv_dq, out)
+    out = _KV_SQ_PAIR_RE.sub(_redact_kv_sq, out)
+    return _KV_UNQ_RE.sub(_redact_kv_unq, out)
+
+
+def _redact_iterative(obj, *, redact_all: bool):
+    """Iteratively redact nested dicts/lists without Python recursion limits."""
+    if isinstance(obj, str):
+        return "[REDACTED]" if redact_all else redact_text(obj)
+    if not isinstance(obj, (list, dict)):
+        return obj
+
+    root = [] if isinstance(obj, list) else {}
+    stack: list[tuple[object, object, bool]] = [(obj, root, redact_all)]
+    while stack:
+        src, dst, force_all = stack.pop()
+        if isinstance(src, list):
+            dst.extend([None] * len(src))
+            for idx, val in enumerate(src):
+                if isinstance(val, str):
+                    dst[idx] = "[REDACTED]" if force_all else redact_text(val)
+                elif isinstance(val, list):
+                    child_list: list = []
+                    dst[idx] = child_list
+                    stack.append((val, child_list, force_all))
+                elif isinstance(val, dict):
+                    child_dict: dict = {}
+                    dst[idx] = child_dict
+                    stack.append((val, child_dict, force_all))
+                else:
+                    dst[idx] = val
+        else:
+            for key, val in src.items():
+                child_all = force_all or (
+                    isinstance(key, str) and bool(_SENSITIVE_KEY_RE.search(key))
+                )
+                if isinstance(val, str):
+                    dst[key] = "[REDACTED]" if child_all else redact_text(val)
+                elif isinstance(val, list):
+                    child_list = []
+                    dst[key] = child_list
+                    stack.append((val, child_list, child_all))
+                elif isinstance(val, dict):
+                    child_dict = {}
+                    dst[key] = child_dict
+                    stack.append((val, child_dict, child_all))
+                else:
+                    dst[key] = val
+    return root
 
 
 def _redact_all(obj):
-    if isinstance(obj, str):
-        return "[REDACTED]"
-    if isinstance(obj, list):
-        return [_redact_all(v) for v in obj]
-    if isinstance(obj, dict):
-        return {k: _redact_all(v) for k, v in obj.items()}
-    return obj
+    return _redact_iterative(obj, redact_all=True)
 
 
 def redact_obj(obj):
-    """Recursively redact; sensitive-keyed values fully redacted."""
-    if isinstance(obj, str):
-        return redact_text(obj)
-    if isinstance(obj, list):
-        return [redact_obj(v) for v in obj]
-    if isinstance(obj, dict):
-        out = {}
-        for key, value in obj.items():
-            if isinstance(key, str) and _SENSITIVE_KEY_RE.search(key):
-                out[key] = _redact_all(value)
-            else:
-                out[key] = redact_obj(value)
-        return out
-    return obj
+    """Iteratively redact nested dicts/lists; sensitive-keyed values fully redacted."""
+    return _redact_iterative(obj, redact_all=False)
 
 
 def _truncate(text: str, limit: int = ERROR_SNIPPET_MAX) -> str:
@@ -226,7 +323,7 @@ def build_argv(base_args: list[str], auth: Auth, hcloud_bin: str = "hcloud") -> 
             )
         argv += ["--context", auth.context]
     argv += list(base_args)
-    token = os.environ.get(TOKEN_ENV, "")
+    token = (os.environ.get(TOKEN_ENV) or "").strip()
     if token:
         for part in argv[1:]:
             if token == part or (len(token) >= 8 and token in part):
@@ -237,18 +334,140 @@ def build_argv(base_args: list[str], auth: Auth, hcloud_bin: str = "hcloud") -> 
     return argv
 
 
+def _is_windows_script_shim(path_str: str) -> bool:
+    ext = os.path.splitext(path_str.rstrip(". "))[1].lower()
+    return ext in _WINDOWS_SCRIPT_SHIM_EXTS
+
+
+def _norm_win_path(path_str: str) -> str:
+    return os.path.normcase(os.path.normpath(path_str))
+
+
+def _is_within_dir(path_norm: str, dir_norm: str) -> bool:
+    try:
+        return os.path.commonpath([path_norm, dir_norm]) == dir_norm
+    except ValueError:
+        return False
+
+
+def _is_abs_path_dir(entry: str) -> bool:
+    if not entry:
+        return False
+    if sys.platform == "win32":
+        drive, _ = os.path.splitdrive(entry)
+        return bool(drive) and os.path.isabs(entry)
+    return os.path.isabs(entry)
+
+
+def resolve_hcloud_executable(hcloud_bin: str = "hcloud") -> str | None:
+    """Resolve `hcloud` safely without CWD or Windows script-shim hijacks.
+
+    Explicit paths reject NUL bytes, Windows drive-relative paths, and Windows
+    script shims. Bare names search only absolute `PATH` directories (never
+    empty, relative, or Windows CWD entries or links redirecting into CWD) and
+    on Windows match only binary extensions (.exe/.com). Legitimate package
+    manager symlinks/junctions on `PATH` (Homebrew, usr-merge, Nix, WinGet
+    Links, Scoop shims/current, WindowsApps AppExecLink stubs) are preserved.
+    """
+    if hcloud_bin is None:
+        raw = ""
+    elif not isinstance(hcloud_bin, str) or "\x00" in hcloud_bin:
+        return None
+    else:
+        raw = hcloud_bin
+    binary = raw.strip() or "hcloud"
+    if "\x00" in binary:
+        return None
+    if sys.platform == "win32" and binary.endswith("."):
+        return None
+
+    drive, _ = os.path.splitdrive(binary)
+    has_sep = (os.sep in binary) or bool(os.altsep and os.altsep in binary) or bool(drive)
+    if has_sep:
+        if drive and not os.path.isabs(binary):
+            return None
+        if _is_windows_script_shim(binary):
+            return None
+        try:
+            if not (os.path.isfile(binary) and os.access(binary, os.X_OK)):
+                return None
+            resolved_real = os.path.realpath(binary)
+        except OSError:
+            return None
+        if _is_windows_script_shim(resolved_real):
+            return None
+        return os.path.abspath(binary)
+
+    if binary in (".", "..") or _is_windows_script_shim(binary):
+        return None
+
+    if sys.platform == "win32":
+        ext = os.path.splitext(binary.rstrip(". "))[1].lower()
+        if ext in _WINDOWS_BIN_EXTS:
+            candidate_names: tuple[str, ...] = (binary,)
+        else:
+            candidate_names = tuple(f"{binary}{suffix}" for suffix in _WINDOWS_BIN_EXTS)
+        try:
+            cwd_real: str | None = _norm_win_path(os.path.realpath(os.getcwd()))
+        except OSError:
+            cwd_real = None
+    else:
+        candidate_names = (binary,)
+        cwd_real = None
+
+    raw_path = os.environ.get("PATH") or ""
+    for raw_entry in raw_path.split(os.pathsep):
+        entry = raw_entry.strip().strip('"') if sys.platform == "win32" else raw_entry
+        if not entry or "\x00" in entry or not _is_abs_path_dir(entry):
+            continue
+        if sys.platform == "win32" and cwd_real is not None:
+            try:
+                entry_abs = _norm_win_path(os.path.abspath(entry))
+                entry_real = _norm_win_path(os.path.realpath(entry))
+            except OSError:
+                continue
+            if entry_real == cwd_real:
+                continue
+            if _is_within_dir(entry_real, cwd_real) and not _is_within_dir(entry_abs, cwd_real):
+                continue
+        for name in candidate_names:
+            candidate = os.path.join(entry, name)
+            if _is_windows_script_shim(candidate):
+                continue
+            try:
+                if not (os.path.isfile(candidate) and os.access(candidate, os.X_OK)):
+                    continue
+                cand_real_path = os.path.realpath(candidate)
+            except OSError:
+                continue
+            if _is_windows_script_shim(cand_real_path):
+                continue
+            if sys.platform == "win32" and cwd_real is not None:
+                cand_abs = _norm_win_path(os.path.abspath(candidate))
+                cand_real = _norm_win_path(cand_real_path)
+                if os.path.dirname(cand_real) == cwd_real:
+                    continue
+                if _is_within_dir(cand_real, cwd_real) and not _is_within_dir(cand_abs, cwd_real):
+                    continue
+            return os.path.abspath(candidate)
+    return None
+
+
 def which_hcloud(hcloud_bin: str = "hcloud") -> str | None:
-    binary = (hcloud_bin or "").strip() or "hcloud"
-    if os.sep in binary or (os.altsep and os.altsep in binary):
-        return binary if os.path.isfile(binary) else None
-    return shutil.which(binary)
+    return resolve_hcloud_executable(hcloud_bin)
 
 
 def _child_env(auth: Auth) -> dict[str, str]:
     env = dict(os.environ)
     # Enforce single-source auth isolation: only pass HCLOUD_TOKEN in token
     # mode, and only allow HCLOUD_CONFIG in named --context mode.
-    if auth.source != "token":
+    if auth.source == "token":
+        token = (os.environ.get(TOKEN_ENV) or "").strip()
+        if token:
+            env[TOKEN_ENV] = token
+        else:
+            env.pop(TOKEN_ENV, None)
+    else:
         env.pop(TOKEN_ENV, None)
     if auth.source != "context":
         env.pop("HCLOUD_CONFIG", None)
@@ -263,6 +482,15 @@ def run(base_args: list[str], auth: Auth, timeout: int | float | None = None,
     bounded = clamp_timeout(timeout)
     argv = build_argv(base_args, auth, hcloud_bin)
     label = (base_args[0] if base_args else "call").strip() or "call"
+    if subprocess.run is _REAL_SUBPROCESS_RUN:
+        resolved = resolve_hcloud_executable(argv[0])
+        if resolved is None:
+            safe_bin = redact_text(argv[0]).replace("\x00", "")
+            raise HCloudError(
+                "HCLOUD_NOT_FOUND",
+                f"hcloud executable not found: {safe_bin}.",
+            )
+        argv[0] = resolved
     try:
         proc = subprocess.run(
             argv,
@@ -410,7 +638,7 @@ def enrich_server_types_via_rest(
                 raw = resp.read(_MAX_REST_BYTES + 1)
             if len(raw) > _MAX_REST_BYTES:
                 raise ValueError("REST response exceeds _MAX_REST_BYTES limit")
-            payload = json.loads(_to_str(raw))
+            payload = loads_json_bounded(_to_str(raw))
             if not isinstance(payload, dict):
                 break
             st_list = payload.get("server_types")
@@ -611,7 +839,7 @@ def enrich_images_via_rest(
                 raw = resp.read(_MAX_REST_BYTES + 1)
             if len(raw) > _MAX_REST_BYTES:
                 raise ValueError("REST response exceeds _MAX_REST_BYTES limit")
-            payload = json.loads(_to_str(raw))
+            payload = loads_json_bounded(_to_str(raw))
             if not isinstance(payload, dict):
                 break
             img_list = payload.get("images")
@@ -667,7 +895,7 @@ def run_json(base_args: list[str], auth: Auth, timeout: int | float | None = Non
     """Run one hcloud call and parse stdout as JSON."""
     out = run(base_args, auth, timeout=timeout, hcloud_bin=hcloud_bin)
     try:
-        parsed = json.loads(out) if out.strip() else None
+        parsed = loads_json_bounded(out) if out.strip() else None
     except (json.JSONDecodeError, RecursionError) as exc:
         snippet = _truncate(redact_text(out.strip()))
         reason = exc.msg if isinstance(exc, json.JSONDecodeError) else "maximum nesting depth exceeded"

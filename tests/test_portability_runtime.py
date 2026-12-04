@@ -369,6 +369,7 @@ class TestWhichHcloud(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp) / "hcloud"
             target.write_text("x", encoding="utf-8")
+            target.chmod(0o755)
             self.assertEqual(hcloud_mod.which_hcloud(str(target)),
                              str(target))
             self.assertIsNone(
@@ -983,8 +984,7 @@ class TestCliOffline(unittest.TestCase):
         self.assertFalse(report["hcloud_found"])
 
     def test_doctor_offline_real_binary(self):
-        import shutil
-        if shutil.which("hcloud") is None:
+        if hcloud_mod.which_hcloud("hcloud") is None:
             self.skipTest("no hcloud on PATH")
         proc = _run_cli("doctor")
         self.assertEqual(proc.returncode, 0, proc.stderr)

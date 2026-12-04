@@ -23,7 +23,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import PROVISION_SUPPORT, TOOL, __version__
-from .hcloud import Auth, HCloudError, redact_obj, redact_text, require_live_auth, run, run_json
+from .hcloud import (
+    Auth,
+    HCloudError,
+    loads_json_bounded,
+    redact_obj,
+    redact_text,
+    require_live_auth,
+    run,
+    run_json,
+)
 
 PLAN_VERSION = 1
 PLAN_HASH_PREFIX = "sha256:"
@@ -104,7 +113,7 @@ DEPRECATED_SYSTEM_IMAGES: dict[str, dict[str, str]] = {
 def _norm_numeric(value: str) -> str:
     cleaned = (value or "").strip()
     if cleaned.isascii() and cleaned.isdigit():
-        return str(int(cleaned))
+        return cleaned.lstrip("0") or "0"
     return cleaned
 
 
@@ -453,7 +462,7 @@ def load_plan(plan_path: str, expected_hash: str | None = None,
     )
     try:
         raw = raw_bytes.decode("utf-8")
-        obj = json.loads(raw, object_pairs_hook=_reject_duplicate_keys)
+        obj = loads_json_bounded(raw, object_pairs_hook=_reject_duplicate_keys)
     except (UnicodeDecodeError, ValueError, json.JSONDecodeError, RecursionError) as exc:
         raise PlanError("PLAN_INVALID", f"Plan file unreadable: {exc}.") from None
     payload = obj.get("plan") if isinstance(obj, dict) else None
@@ -1059,11 +1068,14 @@ def create_from_plan(plan_path: str, expected_hash: str, approve: bool, dry_run:
         _write_receipt_file(receipt, receipt_path)
         return receipt
 
+    norm_type = _norm_numeric(str(payload["server_type"]).strip().lower())
+    norm_loc = _norm_numeric(str(payload["location"]).strip().lower())
+    norm_img = _norm_numeric(str(payload["image"]).strip().lower())
     argv: list[str] = ["server", "create", "--name", payload["name"],
-                      "--type", payload["server_type"], "--location", payload["location"],
-                      "--image", payload["image"]]
+                      "--type", norm_type, "--location", norm_loc,
+                      "--image", norm_img]
     for key in payload.get("ssh_keys", []):
-        argv += ["--ssh-key", key]
+        argv += ["--ssh-key", _norm_numeric(str(key))]
     for k, v in (payload.get("labels") or {}).items():
         argv += ["--label", f"{k}={v}"]
     tmp_userdata: str | None = None
@@ -1122,7 +1134,7 @@ def create_from_plan(plan_path: str, expected_hash: str, approve: bool, dry_run:
             except OSError:
                 pass
     try:
-        created = json.loads(stdout) if stdout.strip() else None
+        created = loads_json_bounded(stdout) if stdout.strip() else None
     except (json.JSONDecodeError, RecursionError):
         readback = _readback(payload["name"], auth, hcloud_bin, timeout, runner_json,
                              expected_name=payload["name"])

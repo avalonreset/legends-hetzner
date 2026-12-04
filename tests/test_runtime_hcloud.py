@@ -6,9 +6,13 @@ fixture that runs a sleeping Python snippet (no provider, no writes).
 """
 
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
+import time
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from legends_hetzner import hcloud as H
@@ -331,21 +335,282 @@ class RedactionTest(unittest.TestCase):
                 "token=[REDACTED]",
             )
 
+    def test_redact_text_linear_time_no_redos(self):
+        # P2-02: adversarial backtracking inputs must run in strict O(N) linear time.
+        tok_key = "HCLOUD_" + "TOKEN"
+        cases = (
+            "token_" * 2000,
+            '"' + ("a" * 50_000),
+            f'{tok_key}="' + ("a" * 50_000),
+            '{"token": "' + ("a" * 50_000),
+            "'" + ("a" * 50_000),
+            "api_secret='" + ("a" * 50_000),
+            '\\"' * 20_000,
+            "\\'" * 20_000,
+        )
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("HCLOUD_TOKEN", None)
+            for payload in cases:
+                start = time.perf_counter()
+                result = H.redact_text(payload)
+                elapsed = time.perf_counter() - start
+                self.assertIsInstance(result, str)
+                self.assertLess(
+                    elapsed,
+                    0.5,
+                    f"redact_text took {elapsed:.3f}s on len={len(payload)}",
+                )
+            # Unterminated KV assignment still redacts its secret value
+            unterm = H.redact_text(f'{tok_key}="leaked_secret_value')
+            self.assertNotIn("leaked_secret_value", unterm)
+            self.assertIn("[REDACTED]", unterm)
+            # Non-sensitive JSON keys stay intact alongside sensitive keys
+            mixed = '{"note": "token", "ok": "keep", "api_secret": "hide\\"me", "tail": "stay"}'
+            self.assertEqual(
+                H.redact_text(mixed),
+                '{"note": "token", "ok": "keep", "api_secret": "[REDACTED]", "tail": "stay"}',
+            )
+
+    def test_whitespace_padded_and_blank_hcloud_token(self):
+        # P2-05: padded tokens redact/refuse consistently; blank tokens never corrupt text.
+        padded = "  my-super-secret-token-value \r\n"
+        with patch.dict(os.environ, {"HCLOUD_TOKEN": padded}, clear=False):
+            auth = H.resolve_auth(None)
+            self.assertEqual(auth.source, "token")
+            red = H.redact_text("Error authenticating with my-super-secret-token-value")
+            self.assertNotIn("my-super-secret-token-value", red)
+            self.assertIn("[REDACTED]", red)
+            with self.assertRaises(H.HCloudError) as ctx:
+                H.build_argv(["server", "list", "my-super-secret-token-value"], auth)
+            self.assertEqual(ctx.exception.code, "AUTH_LEAK_REFUSED")
+            child = H._child_env(auth)
+            self.assertEqual(child.get("HCLOUD_TOKEN"), "my-super-secret-token-value")
+
+        with patch.dict(os.environ, {"HCLOUD_TOKEN": "   "}, clear=False):
+            auth_none = H.resolve_auth(None)
+            self.assertEqual(auth_none.source, "none")
+            self.assertEqual(H.redact_text("   indented line   "), "   indented line   ")
+            argv = H.build_argv(["server", "list", "   "], auth_none)
+            self.assertEqual(argv[-1], "   ")
+            child_tok = H._child_env(_auth_token())
+            self.assertNotIn("HCLOUD_TOKEN", child_tok)
+
+
+class ExecutableResolutionTest(unittest.TestCase):
+    """P2-01: CWD hijack, script-shim hijack, and legitimate PATH link tests."""
+
+    @staticmethod
+    def _make_exec(path: Path, *, copy_real_win_exe: bool = False) -> Path:
+        if sys.platform == "win32" and copy_real_win_exe:
+            src = Path(os.environ.get("SystemRoot", "")) / "System32" / "whoami.exe"
+            if src.is_file():
+                shutil.copyfile(src, path)
+                return path
+        path.write_bytes(b"#!/bin/sh\necho ok\n")
+        path.chmod(0o755)
+        return path
+
+    def test_blocks_cwd_hijack_relative_path_shims_and_drive_relative(self):
+        old_cwd = os.getcwd()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            work_cwd = root / "untrusted_cwd"
+            work_cwd.mkdir()
+            safe_bin = root / "safe_bin"
+            safe_bin.mkdir()
+            shim_dir = root / "shim_bin"
+            shim_dir.mkdir()
+
+            bin_name = "hcloud.exe" if sys.platform == "win32" else "hcloud"
+            cwd_bin = self._make_exec(work_cwd / bin_name, copy_real_win_exe=True)
+            safe_exe = self._make_exec(safe_bin / bin_name, copy_real_win_exe=True)
+
+            # Create Windows script shims in both CWD and a PATH directory
+            shim_files: list[Path] = []
+            for ext in (".bat", ".cmd", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".ps1"):
+                p = shim_dir / f"hcloud{ext}"
+                p.write_text("echo hijacked\n", encoding="utf-8")
+                p.chmod(0o755)
+                shim_files.append(p)
+                (work_cwd / f"hcloud{ext}").write_text("echo cwd\n", encoding="utf-8")
+
+            try:
+                os.chdir(work_cwd)
+
+                # Empty PATH must never pick up CWD binary; real run() raises HCLOUD_NOT_FOUND
+                with patch.dict(os.environ, {"PATH": ""}, clear=False):
+                    self.assertIsNone(H.resolve_hcloud_executable("hcloud"))
+                    self.assertIsNone(H.which_hcloud("hcloud"))
+                    with self.assertRaises(H.HCloudError) as ctx:
+                        H.run(["version"], _auth_none())
+                    self.assertEqual(ctx.exception.code, "HCLOUD_NOT_FOUND")
+
+                # Leading empty segment, '.', '..', and relative segments never pick CWD
+                for bad_path in (
+                    os.pathsep + str(safe_bin),
+                    "." + os.pathsep + str(safe_bin),
+                    ".." + os.pathsep + str(safe_bin),
+                    f".{os.sep}" + os.pathsep + str(safe_bin),
+                ):
+                    with patch.dict(os.environ, {"PATH": bad_path}, clear=False):
+                        resolved = H.resolve_hcloud_executable("hcloud")
+                        self.assertEqual(resolved, os.path.abspath(str(safe_exe)), bad_path)
+
+                # Script shims on PATH or via explicit path are always refused
+                with patch.dict(os.environ, {"PATH": str(shim_dir)}, clear=False):
+                    self.assertIsNone(H.resolve_hcloud_executable("hcloud"))
+                for shim_path in shim_files:
+                    self.assertIsNone(H.resolve_hcloud_executable(str(shim_path)), str(shim_path))
+
+                # NUL bytes are always refused
+                self.assertIsNone(H.resolve_hcloud_executable("hcloud\x00"))
+                self.assertIsNone(H.resolve_hcloud_executable(str(safe_exe) + "\x00"))
+
+                if sys.platform == "win32":
+                    # Explicit CWD on PATH is skipped on Windows
+                    with patch.dict(
+                        os.environ,
+                        {"PATH": str(work_cwd) + os.pathsep + str(safe_bin)},
+                        clear=False,
+                    ):
+                        self.assertEqual(
+                            H.resolve_hcloud_executable("hcloud"),
+                            os.path.abspath(str(safe_exe)),
+                        )
+                    # Quoted Windows PATH entry works
+                    with patch.dict(os.environ, {"PATH": f'"{safe_bin}"'}, clear=False):
+                        self.assertEqual(
+                            H.resolve_hcloud_executable("hcloud"),
+                            os.path.abspath(str(safe_exe)),
+                        )
+                    # Drive-relative path (e.g. C:hcloud.exe) is rejected even though CWD has it
+                    drive_rel = f"{cwd_bin.drive}hcloud.exe"
+                    self.assertIsNone(H.resolve_hcloud_executable(drive_rel))
+                    with self.assertRaises(H.HCloudError) as ctx_dr:
+                        H.run(["version"], _auth_none(), hcloud_bin=drive_rel)
+                    self.assertEqual(ctx_dr.exception.code, "HCLOUD_NOT_FOUND")
+                    # Real subprocess execution uses safe_bin, never broken CWD hcloud.exe
+                    cwd_bin.write_bytes(b"NOT-A-VALID-PE")
+                    with patch.dict(
+                        os.environ,
+                        {"PATH": os.pathsep + str(safe_bin)},
+                        clear=False,
+                    ):
+                        out = H.run([], _auth_none())
+                    self.assertTrue(out.strip())
+            finally:
+                os.chdir(old_cwd)
+
+    def test_preserves_legitimate_path_links_and_blocks_cwd_redirects(self):
+        old_cwd = os.getcwd()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            work_cwd = root / "work_cwd"
+            work_cwd.mkdir()
+            work_sub = work_cwd / "sub"
+            work_sub.mkdir()
+            cellar = root / "cellar" / "hcloud" / "1.72.1" / "bin"
+            cellar.mkdir(parents=True)
+
+            bin_name = "hcloud.exe" if sys.platform == "win32" else "hcloud"
+            real_target = self._make_exec(cellar / bin_name)
+            self._make_exec(work_cwd / bin_name)
+            self._make_exec(work_sub / bin_name)
+
+            created_junctions: list[Path] = []
+            try:
+                os.chdir(work_cwd)
+                if sys.platform == "win32":
+                    import _winapi
+
+                    # Scoop/WinGet-style junction to legitimate package dir resolves cleanly
+                    pkg_junc = root / "current"
+                    _winapi.CreateJunction(str(cellar), str(pkg_junc))
+                    created_junctions.append(pkg_junc)
+
+                    # Evil junctions redirecting into CWD and CWD/sub must be skipped
+                    junc_cwd = root / "junc_cwd"
+                    _winapi.CreateJunction(str(work_cwd), str(junc_cwd))
+                    created_junctions.append(junc_cwd)
+                    junc_sub = root / "junc_sub"
+                    _winapi.CreateJunction(str(work_sub), str(junc_sub))
+                    created_junctions.append(junc_sub)
+
+                    path_val = os.pathsep.join([str(junc_cwd), str(junc_sub), str(pkg_junc)])
+                    with patch.dict(os.environ, {"PATH": path_val}, clear=False):
+                        resolved = H.resolve_hcloud_executable("hcloud")
+                    self.assertEqual(resolved, os.path.abspath(str(pkg_junc / bin_name)))
+
+                    # Running from a parent directory (such as user profile) still finds
+                    # legitimate WinGet/Scoop binaries under a nested subdirectory.
+                    os.chdir(root)
+                    self._make_exec(root / bin_name)
+                    with patch.dict(
+                        os.environ,
+                        {"PATH": str(root) + os.pathsep + str(pkg_junc)},
+                        clear=False,
+                    ):
+                        resolved_from_parent = H.resolve_hcloud_executable("hcloud")
+                    self.assertEqual(
+                        resolved_from_parent,
+                        os.path.abspath(str(pkg_junc / bin_name)),
+                    )
+                    os.chdir(work_cwd)
+
+                    # File symlink (WinGet Links style) if OS grants symlink privilege
+                    links_dir = root / "winget_links"
+                    links_dir.mkdir()
+                    link_exe = links_dir / bin_name
+                    try:
+                        os.symlink(str(real_target), str(link_exe))
+                    except OSError:
+                        pass
+                    else:
+                        with patch.dict(os.environ, {"PATH": str(links_dir)}, clear=False):
+                            self.assertEqual(
+                                H.resolve_hcloud_executable("hcloud"),
+                                os.path.abspath(str(link_exe)),
+                            )
+                        # Symlink redirecting into CWD must be rejected
+                        evil_links = root / "evil_links"
+                        evil_links.mkdir()
+                        os.symlink(str(work_cwd / bin_name), str(evil_links / bin_name))
+                        with patch.dict(
+                            os.environ,
+                            {"PATH": str(evil_links) + os.pathsep + str(links_dir)},
+                            clear=False,
+                        ):
+                            self.assertEqual(
+                                H.resolve_hcloud_executable("hcloud"),
+                                os.path.abspath(str(link_exe)),
+                            )
+                else:
+                    # POSIX Homebrew/Nix-style symlink on PATH resolves cleanly
+                    brew_bin = root / "homebrew_bin"
+                    brew_bin.mkdir()
+                    link_bin = brew_bin / bin_name
+                    os.symlink(str(real_target), str(link_bin))
+                    with patch.dict(os.environ, {"PATH": str(brew_bin)}, clear=False):
+                        self.assertEqual(
+                            H.resolve_hcloud_executable("hcloud"),
+                            os.path.abspath(str(link_bin)),
+                        )
+            finally:
+                os.chdir(old_cwd)
+                for junc in created_junctions:
+                    try:
+                        os.rmdir(str(junc))
+                    except OSError:
+                        pass
+
 
 class RecursionErrorHandlingTest(unittest.TestCase):
     """MOCKED: deeply nested JSON must never raise uncaught RecursionError."""
 
     @staticmethod
     def _deep_json_str() -> str:
-        # 2,000 trips Python 3.11/3.12; Python 3.13+ raises C recursion limit
-        # so double until json.loads genuinely triggers RecursionError (still <= 20 KB).
-        for depth in (2000, 5000, 10000):
-            candidate = ("[" * depth) + ("]" * depth)
-            try:
-                H.json.loads(candidate)
-            except RecursionError:
-                return candidate
-        raise AssertionError("Could not trigger RecursionError in json.loads")
+        # Deterministic across Python 3.11-3.14+ via loads_json_bounded(max_depth=64).
+        return ("[" * 2000) + ("]" * 2000)
 
     @classmethod
     def _deep_resp(cls):
@@ -386,6 +651,61 @@ class RecursionErrorHandlingTest(unittest.TestCase):
             with self.assertRaises(H.HCloudError) as ctx:
                 H.run_json(["server", "list", "-o", "json"], _auth_token())
         self.assertEqual(ctx.exception.code, "HCLOUD_BAD_JSON")
+
+    def test_loads_json_bounded_depth_and_brackets_in_strings(self):
+        # Brackets inside valid JSON strings must not trigger depth errors
+        valid_str_brackets = '{"payload": "' + ("[" * 200) + '", "esc": "\\"' + ("{" * 200) + '\\""}'
+        parsed = H.loads_json_bounded(valid_str_brackets)
+        self.assertEqual(parsed["payload"], "[" * 200)
+        self.assertEqual(parsed["esc"], '"' + ("{" * 200) + '"')
+
+        # Depth 64 allowed; depth 65 rejected deterministically across Python 3.11-3.14
+        at_limit = ("[" * H.MAX_JSON_DEPTH) + ("]" * H.MAX_JSON_DEPTH)
+        self.assertIsInstance(H.loads_json_bounded(at_limit), list)
+        over_limit = ("[" * (H.MAX_JSON_DEPTH + 1)) + ("]" * (H.MAX_JSON_DEPTH + 1))
+        with self.assertRaises(RecursionError):
+            H.loads_json_bounded(over_limit)
+
+        # Malformed escaped quotes stay linear time (no ReDoS in depth scanner)
+        start = time.perf_counter()
+        with self.assertRaises(H.json.JSONDecodeError):
+            H.loads_json_bounded('\\"' * 20_000)
+        self.assertLess(time.perf_counter() - start, 0.5)
+
+    def test_redact_obj_handles_depth_2000_iteratively(self):
+        # Directly constructed deep Python dicts/lists must never raise RecursionError
+        leaf = {"token": "deep-secret-val", "name": "ok-leaf"}
+        deep_dict = leaf
+        for _ in range(2000):
+            deep_dict = {"child": deep_dict}
+        redacted = H.redact_obj(deep_dict)
+        cur = redacted
+        for _ in range(2000):
+            cur = cur["child"]
+        self.assertEqual(cur["token"], "[REDACTED]")
+        self.assertEqual(cur["name"], "ok-leaf")
+        # Original input was not mutated
+        self.assertEqual(leaf["token"], "deep-secret-val")
+
+        # Sensitive key at root propagates full redaction iteratively to depth 2000
+        deep_under_secret: object = "plain-nested-val"
+        for _ in range(2000):
+            deep_under_secret = {"k": deep_under_secret}
+        red_secret = H.redact_obj({"api_secret": deep_under_secret})
+        cur2 = red_secret["api_secret"]
+        for _ in range(2000):
+            cur2 = cur2["k"]
+        self.assertEqual(cur2, "[REDACTED]")
+
+        # Deep list of depth 2000
+        deep_list: object = "Bearer deep-list-token"
+        for _ in range(2000):
+            deep_list = [deep_list]
+        red_list = H.redact_obj(deep_list)
+        cur3 = red_list
+        for _ in range(2000):
+            cur3 = cur3[0]
+        self.assertEqual(cur3, "Bearer [REDACTED]")
 
 
 class VersionCompatTest(unittest.TestCase):

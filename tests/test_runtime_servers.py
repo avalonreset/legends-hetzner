@@ -768,15 +768,8 @@ class CarbonPass1HardeningTest(unittest.TestCase):
             self.assertEqual(existing_probe.read_text(encoding="utf-8"), "do-not-delete")
 
     def test_load_plan_and_post_create_handle_deep_recursion_json(self):
-        deep_json = ""
-        for depth in (2000, 5000, 10000):
-            candidate = ("[" * depth) + ("]" * depth)
-            try:
-                json.loads(candidate)
-            except RecursionError:
-                deep_json = candidate
-                break
-        self.assertTrue(deep_json, "Could not trigger RecursionError in json.loads")
+        # Deterministic across Python 3.11-3.14+ via loads_json_bounded(max_depth=64).
+        deep_json = ("[" * 2000) + ("]" * 2000)
         with tempfile.TemporaryDirectory() as tmp:
             bad_plan = Path(tmp) / "deep.json"
             bad_plan.write_text(deep_json, encoding="utf-8")
@@ -784,29 +777,31 @@ class CarbonPass1HardeningTest(unittest.TestCase):
                 S.load_plan(str(bad_plan))
             self.assertEqual(ctx.exception.code, "PLAN_INVALID")
 
-            # Post-create deeply nested stdout must still run readback & write receipt
-            obj = S.create_plan("web-1", "cx22", "fsn1", "ubuntu-24.04", ["key-a"])
-            plan_file = str(Path(tmp) / "plan.json")
-            S.write_plan_file(obj, plan_file)
-            receipt_file = str(Path(tmp) / "receipt.json")
-            mapping = _good_mapping()
+            # Post-create deeply nested stdout (600, 1200, 2000) must still run readback & write receipt
+            for idx, depth in enumerate((600, 1200, 2000)):
+                nested = ("[" * depth) + ("]" * depth)
+                obj = S.create_plan("web-1", "cx22", "fsn1", "ubuntu-24.04", ["key-a"])
+                plan_file = str(Path(tmp) / f"plan-{idx}.json")
+                S.write_plan_file(obj, plan_file)
+                receipt_file = str(Path(tmp) / f"receipt-{idx}.json")
+                mapping = _good_mapping()
 
-            def describe_exists(argv, auth, timeout=None, hcloud_bin="hcloud"):
-                if argv[:2] == ["server", "describe"]:
-                    return {"id": 55, "name": "web-1"}
-                return _fake_runner(mapping)(argv, auth, timeout, hcloud_bin)
+                def describe_exists(argv, auth, timeout=None, hcloud_bin="hcloud"):
+                    if argv[:2] == ["server", "describe"]:
+                        return {"id": 55, "name": "web-1"}
+                    return _fake_runner(mapping)(argv, auth, timeout, hcloud_bin)
 
-            with self.assertRaises(S.UncertainError) as ctx2:
-                S.create_from_plan(
-                    plan_file, obj["plan_hash"], True, False, receipt_file, 24,
-                    _auth_token(), runner_json=describe_exists,
-                    runner=lambda argv, auth, timeout=None, hcloud_bin="hcloud": deep_json,
-                )
-            self.assertEqual(ctx2.exception.code, "UNCERTAIN_EXISTS")
-            saved = json.loads(Path(receipt_file).read_text(encoding="utf-8"))
-            self.assertEqual(saved["status"], "uncertain_exists")
-            self.assertIn("invalid JSON", saved["error"])
-            self.assertTrue(saved["readback"]["found"])
+                with self.assertRaises(S.UncertainError) as ctx2:
+                    S.create_from_plan(
+                        plan_file, obj["plan_hash"], True, False, receipt_file, 24,
+                        _auth_token(), runner_json=describe_exists,
+                        runner=lambda argv, auth, timeout=None, hcloud_bin="hcloud", out=nested: out,
+                    )
+                self.assertEqual(ctx2.exception.code, "UNCERTAIN_EXISTS")
+                saved = json.loads(Path(receipt_file).read_text(encoding="utf-8"))
+                self.assertEqual(saved["status"], "uncertain_exists")
+                self.assertIn("invalid JSON", saved["error"])
+                self.assertTrue(saved["readback"]["found"])
 
     def test_load_plan_validates_user_data_and_onedrive_commercial_cfa(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -855,6 +850,106 @@ class CarbonPass1HardeningTest(unittest.TestCase):
                 with self.assertRaises(S.PlanError) as ctx4:
                     S.check_not_cfa_protected(target, S.PlanError, "PLAN_INVALID")
                 self.assertEqual(ctx4.exception.code, "PLAN_INVALID")
+
+    def test_create_from_plan_normalizes_argv_selectors_and_preserves_case(self):
+        # P2-04: uppercase slugs and leading-zero IDs normalized in create argv;
+        # exact case preserved for --name, non-numeric --ssh-key, and --label.
+        with tempfile.TemporaryDirectory() as tmp:
+            def catalog_runner(argv, auth, timeout=None, hcloud_bin="hcloud"):
+                key = " ".join(argv[:2])
+                if key == "server list":
+                    return []
+                if key == "server-type list":
+                    return [{
+                        "id": 101,
+                        "name": "cx23",
+                        "architecture": "x86",
+                        "locations": [{"id": 1, "name": "fsn1", "available": True, "deprecation": None}],
+                    }]
+                if key == "location list":
+                    return [{"id": 1, "name": "fsn1"}]
+                if key == "image list":
+                    return [{"id": 10, "name": "ubuntu-24.04", "architecture": "x86", "deprecation": None}]
+                if key == "ssh-key list":
+                    return [
+                        {"id": 4242, "name": "num-key"},
+                        {"id": 99, "name": "My-Deploy-Key"},
+                    ]
+                if key == "server describe":
+                    return {
+                        "id": 77,
+                        "name": "Web-Prod-01",
+                        "server_type": {"id": 101, "name": "cx23"},
+                        "location": {"id": 1, "name": "fsn1"},
+                        "image": {"id": 10, "name": "ubuntu-24.04"},
+                    }
+                raise AssertionError(f"unexpected {argv}")
+
+            # 1. Uppercase slugs + mixed-case name/ssh-key/label + leading-zero numeric key
+            plan_upper = S.create_plan(
+                "Web-Prod-01",
+                "CX23",
+                "FSN1",
+                "UBUNTU-24.04",
+                ["My-Deploy-Key", "04242"],
+                labels=["Env=Prod"],
+            )
+            p1 = str(Path(tmp) / "upper.json")
+            S.write_plan_file(plan_upper, p1)
+            seen_argv: list[list[str]] = []
+
+            def fake_create(argv, auth, timeout=None, hcloud_bin="hcloud"):
+                seen_argv.append(list(argv))
+                return json.dumps({"server": {"id": 77, "name": "Web-Prod-01"}})
+
+            receipt = S.create_from_plan(
+                p1, plan_upper["plan_hash"], True, False, None, 24,
+                _auth_token(), runner_json=catalog_runner, runner=fake_create,
+            )
+            self.assertEqual(receipt["status"], "created")
+            self.assertEqual(len(seen_argv), 1)
+            cmd = seen_argv[0]
+            self.assertEqual(cmd[cmd.index("--name") + 1], "Web-Prod-01")
+            self.assertEqual(cmd[cmd.index("--type") + 1], "cx23")
+            self.assertEqual(cmd[cmd.index("--location") + 1], "fsn1")
+            self.assertEqual(cmd[cmd.index("--image") + 1], "ubuntu-24.04")
+            ssh_vals = [cmd[i + 1] for i, tok in enumerate(cmd) if tok == "--ssh-key"]
+            self.assertEqual(ssh_vals, ["4242", "My-Deploy-Key"])
+            self.assertEqual(cmd[cmd.index("--label") + 1], "Env=Prod")
+
+            # 2. Leading-zero numeric IDs for type/location/image/ssh-key
+            plan_num = S.create_plan(
+                "Web-Prod-01",
+                "0101",
+                "01",
+                "010",
+                ["04242"],
+            )
+            p2 = str(Path(tmp) / "num.json")
+            S.write_plan_file(plan_num, p2)
+            seen_argv.clear()
+            receipt2 = S.create_from_plan(
+                p2, plan_num["plan_hash"], True, False, None, 24,
+                _auth_token(), runner_json=catalog_runner, runner=fake_create,
+            )
+            self.assertEqual(receipt2["status"], "created")
+            cmd2 = seen_argv[0]
+            self.assertEqual(cmd2[cmd2.index("--type") + 1], "101")
+            self.assertEqual(cmd2[cmd2.index("--location") + 1], "1")
+            self.assertEqual(cmd2[cmd2.index("--image") + 1], "10")
+            self.assertEqual(cmd2[cmd2.index("--ssh-key") + 1], "4242")
+
+    def test_norm_numeric_handles_over_4300_digits(self):
+        # P2-06: must not trip sys.get_int_max_str_digits ValueError.
+        from legends_hetzner import inventory as inv
+
+        huge = "9" * 4500
+        self.assertEqual(S._norm_numeric(huge), huge)
+        self.assertEqual(S._norm_numeric(("0" * 5000) + "42"), "42")
+        self.assertEqual(S._norm_numeric("0" * 5000), "0")
+        summary = inv._summarize_images([{"id": 1, "name": huge, "type": "snapshot"}])
+        self.assertEqual(summary["by_type"], {"snapshot": 1})
+        self.assertEqual(summary["deprecated_count"], 0)
 
 
 if __name__ == "__main__":
