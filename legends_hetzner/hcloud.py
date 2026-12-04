@@ -13,7 +13,9 @@ from __future__ import annotations
 import http.client
 import json
 import os
+from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -350,6 +352,59 @@ def _is_within_dir(path_norm: str, dir_norm: str) -> bool:
         return False
 
 
+def _is_win_reparse_link(path_str: str) -> bool:
+    """Return True if path_str is a symlink or Windows name-surrogate reparse link."""
+    try:
+        st = os.lstat(path_str)
+    except OSError:
+        return True
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    tag = getattr(st, "st_reparse_tag", 0)
+    if tag != 0:
+        return bool(tag & 0x20000000)
+    attrs = getattr(st, "st_file_attributes", 0)
+    return bool(attrs & 0x0400)
+
+
+def _is_non_link_descendant(path_abs: str, cwd_abs: str, cwd_real: str) -> bool:
+    """Return True iff path_abs is a genuine descendant of CWD without link redirection.
+
+    Walks top-down from the drive root across proper ancestors of path_abs so
+    Windows 8.3 short-path aliases (e.g., RUNNER~1 vs runneradmin) match
+    cwd_real while nested junction redirects (e.g., evil_outer/sub -> work_cwd/sub)
+    are stopped at the redirecting junction.
+    """
+    parts = Path(path_abs).parts
+    if len(parts) < 2:
+        return False
+    cur = Path(parts[0])
+    cur_str = str(cur)
+    if _norm_win_path(cur_str) == cwd_abs:
+        return True
+    try:
+        if _norm_win_path(os.path.realpath(cur_str)) == cwd_real:
+            return True
+    except OSError:
+        return False
+    for part in parts[1:-1]:
+        cur = cur / part
+        cur_str = str(cur)
+        if _norm_win_path(cur_str) == cwd_abs:
+            return True
+        try:
+            cur_real = _norm_win_path(os.path.realpath(cur_str))
+        except OSError:
+            return False
+        if _is_win_reparse_link(cur_str):
+            if _is_within_dir(cur_real, cwd_real):
+                return False
+            continue
+        if cur_real == cwd_real:
+            return True
+    return False
+
+
 def _is_abs_path_dir(entry: str) -> bool:
     if not entry:
         return False
@@ -408,11 +463,15 @@ def resolve_hcloud_executable(hcloud_bin: str = "hcloud") -> str | None:
         else:
             candidate_names = tuple(f"{binary}{suffix}" for suffix in _WINDOWS_BIN_EXTS)
         try:
-            cwd_real: str | None = _norm_win_path(os.path.realpath(os.getcwd()))
+            cwd_str = os.getcwd()
+            cwd_abs: str | None = _norm_win_path(os.path.abspath(cwd_str))
+            cwd_real: str | None = _norm_win_path(os.path.realpath(cwd_str))
         except OSError:
+            cwd_abs = None
             cwd_real = None
     else:
         candidate_names = (binary,)
+        cwd_abs = None
         cwd_real = None
 
     raw_path = os.environ.get("PATH") or ""
@@ -420,15 +479,15 @@ def resolve_hcloud_executable(hcloud_bin: str = "hcloud") -> str | None:
         entry = raw_entry.strip().strip('"') if sys.platform == "win32" else raw_entry
         if not entry or "\x00" in entry or not _is_abs_path_dir(entry):
             continue
-        if sys.platform == "win32" and cwd_real is not None:
+        if sys.platform == "win32" and cwd_real is not None and cwd_abs is not None:
             try:
-                entry_abs = _norm_win_path(os.path.abspath(entry))
+                entry_abs = os.path.abspath(entry)
                 entry_real = _norm_win_path(os.path.realpath(entry))
             except OSError:
                 continue
             if entry_real == cwd_real:
                 continue
-            if _is_within_dir(entry_real, cwd_real) and not _is_within_dir(entry_abs, cwd_real):
+            if _is_within_dir(entry_real, cwd_real) and not _is_non_link_descendant(entry_abs, cwd_abs, cwd_real):
                 continue
         for name in candidate_names:
             candidate = os.path.join(entry, name)
@@ -442,12 +501,12 @@ def resolve_hcloud_executable(hcloud_bin: str = "hcloud") -> str | None:
                 continue
             if _is_windows_script_shim(cand_real_path):
                 continue
-            if sys.platform == "win32" and cwd_real is not None:
-                cand_abs = _norm_win_path(os.path.abspath(candidate))
+            if sys.platform == "win32" and cwd_real is not None and cwd_abs is not None:
+                cand_abs = os.path.abspath(candidate)
                 cand_real = _norm_win_path(cand_real_path)
                 if os.path.dirname(cand_real) == cwd_real:
                     continue
-                if _is_within_dir(cand_real, cwd_real) and not _is_within_dir(cand_abs, cwd_real):
+                if _is_within_dir(cand_real, cwd_real) and not _is_non_link_descendant(cand_abs, cwd_abs, cwd_real):
                     continue
             return os.path.abspath(candidate)
     return None

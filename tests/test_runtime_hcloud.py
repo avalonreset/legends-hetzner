@@ -536,13 +536,14 @@ class ExecutableResolutionTest(unittest.TestCase):
                     _winapi.CreateJunction(str(work_sub), str(junc_sub))
                     created_junctions.append(junc_sub)
 
-                    path_val = os.pathsep.join([str(junc_cwd), str(junc_sub), str(pkg_junc)])
+                    path_val = os.pathsep.join([str(junc_cwd), str(junc_sub), str(junc_cwd / "sub"), str(pkg_junc)])
                     with patch.dict(os.environ, {"PATH": path_val}, clear=False):
                         resolved = H.resolve_hcloud_executable("hcloud")
                     self.assertEqual(resolved, os.path.abspath(str(pkg_junc / bin_name)))
 
-                    # Running from a parent directory (such as user profile) still finds
-                    # legitimate WinGet/Scoop binaries under a nested subdirectory.
+                    # Running from a parent directory (such as user profile, even with
+                    # Windows 8.3 short-path aliases like RUNNER~1 vs runneradmin) still
+                    # finds legitimate WinGet/Scoop binaries under a nested subdirectory.
                     os.chdir(root)
                     self._make_exec(root / bin_name)
                     with patch.dict(
