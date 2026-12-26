@@ -6,6 +6,8 @@
 [![hcloud](https://img.shields.io/badge/hcloud-CX43%20%C2%B7%20CX33%20%C2%B7%20CX23%20%C2%B7%20CAX-000000?style=flat-square&labelColor=000000&color=ff0000)](docs/CTO-SIZING-AND-SNIPING.md)
 [![license](https://img.shields.io/github/license/avalonreset/legends-hetzner?style=flat-square&label=license&labelColor=000000&color=666666)](LICENSE)
 
+[![CTO Legends Module](https://img.shields.io/badge/cto--legends-module%20spec%20%26%20handoff-ff0000?style=flat-square&labelColor=000000)](https://cto-legends.com/modules/legends-hetzner) **Live module spec & agent handoff:** [cto-legends.com/modules/legends-hetzner](https://cto-legends.com/modules/legends-hetzner) | **Free AI readiness grader:** [cto-legends.com/grade](https://cto-legends.com/grade)
+
 **Hetzner Cloud and VPS stock radar (`CX43`/`CX33`/`CX23` and `CAX`), Fractional CTO sizing advisor, 10-check read-only preflight gate, SHA-256 hash-locked provisioning CLI, and rate-limit-safe capacity sniper for coding agents.**
 
 ![Agent Handoff](assets/cards/r1/slot-1-agent-handoff.svg)
