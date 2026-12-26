@@ -6,7 +6,7 @@
 [![hcloud](https://img.shields.io/badge/hcloud-CX43%20%C2%B7%20CX33%20%C2%B7%20CX23%20%C2%B7%20CAX-000000?style=flat-square&labelColor=000000&color=ff0000)](docs/CTO-SIZING-AND-SNIPING.md)
 [![license](https://img.shields.io/github/license/avalonreset/legends-hetzner?style=flat-square&label=license&labelColor=000000&color=666666)](LICENSE)
 
-[![CTO Legends Module](https://img.shields.io/badge/cto--legends-module%20spec%20%26%20handoff-ff0000?style=flat-square&labelColor=000000)](https://cto-legends.com/modules/legends-hetzner) **Live module spec & agent handoff:** [cto-legends.com/modules/legends-hetzner](https://cto-legends.com/modules/legends-hetzner) | **Free AI readiness grader:** [cto-legends.com/grade](https://cto-legends.com/grade)
+[![cto-legends module](https://img.shields.io/badge/cto--legends-module%20spec%20%26%20handoff-ff0000?style=flat-square&labelColor=000000)](https://cto-legends.com/modules/legends-hetzner) **Live module spec & agent handoff:** [cto-legends.com/modules/legends-hetzner](https://cto-legends.com/modules/legends-hetzner) | **Free AI readiness grader:** [cto-legends.com/grade](https://cto-legends.com/grade)
 
 **Hetzner Cloud and VPS stock radar (`CX43`/`CX33`/`CX23` and `CAX`), Fractional CTO sizing advisor, 10-check read-only preflight gate, SHA-256 hash-locked provisioning CLI, and rate-limit-safe capacity sniper for coding agents.**
 
@@ -178,7 +178,7 @@ Independent software by Benjamin Samar (Avalon Reset), released under the [MIT L
 
 Paste the [agent handoff block](#top) at the top of this page into your coding agent, let it wire the `cto-legends` router skill, and speak your task in plain English.
 
-Running a company and not a terminal? Founders and operators who want this way of working applied directly to their own business stack have one route: message Avalon Reset at [cto-legends.com/dm](https://cto-legends.com/dm) or start with a 48-hour diagnostic at [cto-legends.com/home#home-offer](https://cto-legends.com/home#home-offer). The desk is async, so the conversation starts the moment you write and nobody forces you onto a sales call.
+Running a company and not a terminal? Founders and operators who want this way of working applied directly to their own business stack have one route: message Avalon Reset at [cto-legends.com/dm](https://cto-legends.com/dm). The desk is async, so the conversation starts the moment you write and nobody forces you onto a sales call.
 
 <p align="center"><a href="https://cto-legends.com/dm"><img src="assets/cards/r1/slot-7-message-avalon-reset.svg" width="100%" alt="Want this way of working applied to your own stack? Message Avalon Reset at cto-legends.com/dm"></a></p>
 
@@ -186,5 +186,5 @@ Running a company and not a terminal? Founders and operators who want this way o
 
 **Specification & benchmarks on cto-legends.com:**
 - **Module specification & architecture matrix:** [cto-legends.com/modules/legends-hetzner](https://cto-legends.com/modules/legends-hetzner)
-- **Related engineering dispatches:** [Hetzner vs DigitalOcean: The $850 Cloud Invoice Audit](https://cto-legends.com/blog?post=hetzner-vs-digitalocean) · [How Zapier Alternatives Bill a 500-Item Webhook Loop](https://cto-legends.com/blog?post=zapier-alternatives) · [How to Vet an AI Implementation Consultant in 15 Minutes](https://cto-legends.com/blog?post=ai-implementation-consultant)
-- **Ecosystem hub:** [cto-legends.com/home](https://cto-legends.com/home)
+- **Related engineering dispatches:** [Hetzner vs DigitalOcean: The $850 Cloud Invoice Audit](https://cto-legends.com/blog/hetzner-vs-digitalocean) · [How Zapier Alternatives Bill a 500-Item Webhook Loop](https://cto-legends.com/blog/zapier-alternatives) · [How to Vet an AI Implementation Consultant in 15 Minutes](https://cto-legends.com/blog/ai-implementation-consultant)
+- **Ecosystem hub:** [cto-legends.com](https://cto-legends.com/)
